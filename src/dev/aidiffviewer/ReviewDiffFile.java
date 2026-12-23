@@ -1,0 +1,91 @@
+package dev.aidiffviewer;
+
+import com.intellij.diff.requests.DiffRequest;
+import com.intellij.diff.tools.combined.CombinedBlockId;
+import com.intellij.diff.tools.combined.CombinedBlockProducer;
+import com.intellij.diff.tools.combined.CombinedDiffComponentProcessor;
+import com.intellij.diff.tools.combined.CombinedDiffComponentProcessorImpl;
+import com.intellij.diff.tools.combined.CombinedDiffKeysKt;
+import com.intellij.diff.tools.combined.CombinedDiffManager;
+import com.intellij.diff.tools.combined.CombinedDiffViewer;
+import com.intellij.diff.tools.combined.CombinedDiffVirtualFile;
+import com.intellij.diff.tools.util.base.TextDiffSettingsHolder;
+import com.intellij.ide.util.PropertiesComponent;
+import com.intellij.openapi.project.Project;
+
+import javax.swing.Timer;
+import java.util.List;
+
+/** The review's diff tab. Its own place keeps its view settings apart from Rider's other diffs. */
+final class ReviewDiffFile extends CombinedDiffVirtualFile {
+  private static final String PLACE = "AiDiffViewer";
+  private static final String DEFAULTS_SET = "ai.diff.viewer.defaults.set";
+
+  private static final int DECORATE_MS = 30;
+
+  private List<CombinedBlockProducer> blocks;
+  private String title;
+  private CombinedDiffComponentProcessor shown;
+
+  ReviewDiffFile(Review review, List<CombinedBlockProducer> blocks) {
+    super("Review: " + review.title, "ai-diff-viewer/" + review.id);
+    this.blocks = blocks;
+    title = review.title;
+  }
+
+  /** The base class asks before the title is set. */
+  @Override
+  public String getName() { return title == null ? super.getName() : "Review: " + title; }
+
+  /** True when the tab has to be told its new name. */
+  boolean setTitle(String title) {
+    boolean isNew = !title.equals(this.title);
+    this.title = title;
+    return isNew;
+  }
+
+  /** Replaces the files shown. Rider makes a new viewer for them. */
+  void setBlocks(List<CombinedBlockProducer> blocks) {
+    this.blocks = blocks;
+    if (isShown()) shown.setBlocks(blocks);
+  }
+
+  boolean isShown() { return shown != null && !shown.getDisposable().isDisposed(); }
+
+  /** True once this file's notes are in place. */
+  boolean isReady(CombinedBlockId id) {
+    if (!(shown instanceof CombinedDiffComponentProcessorImpl processor)) return false;
+    DiffRequest request = processor.getModel().getLoadedRequest(id);
+    return request != null && request.getUserData(ReviewDiffExtension.NOTES_READY) != null;
+  }
+
+  @Override
+  public CombinedDiffComponentProcessor createViewer(Project project) {
+    collapseUnchangedOnFirstUse();
+    var processor = CombinedDiffManager.Companion.getInstance(project).createProcessor(PLACE, List.of(), List.of());
+    processor.setBlocks(blocks);
+    shown = processor;
+    // Rider fills the viewer a little later, makes a new one when switching to unified, and announces neither.
+    Timer decorate = new Timer(DECORATE_MS, null);
+    decorate.addActionListener(event -> {
+      if (processor.getDisposable().isDisposed()) decorate.stop();
+      else if (viewer() != null) Headers.decorate(viewer());
+    });
+    decorate.start();
+    return processor;
+  }
+
+  /** Null until the tab has drawn itself. */
+  CombinedDiffViewer viewer() {
+    return !isShown() ? null : shown.getContext().getUserData(CombinedDiffKeysKt.getCOMBINED_DIFF_VIEWER_KEY());
+  }
+
+  static boolean isExpandedByDefault() { return TextDiffSettingsHolder.TextDiffSettings.getSettings(PLACE).isExpandByDefault(); }
+
+  /** Only once, so the viewer's own toggle keeps whatever is chosen later. */
+  private static void collapseUnchangedOnFirstUse() {
+    if (PropertiesComponent.getInstance().getBoolean(DEFAULTS_SET)) return;
+    TextDiffSettingsHolder.TextDiffSettings.getSettings(PLACE).setExpandByDefault(false);
+    PropertiesComponent.getInstance().setValue(DEFAULTS_SET, true);
+  }
+}

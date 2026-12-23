@@ -1,0 +1,19 @@
+<idea-plugin>
+  <id>dev.aidiffviewer</id>
+  <name>AI Diff Viewer</name>
+  <version>0.4.0</version>
+  <vendor>Local</vendor>
+  <description><![CDATA[Shows AI-written reviews inline on the diff, in the order the AI chose.]]></description>
+  <idea-version since-build="263" until-build="263.*"/>
+  <depends>com.intellij.modules.platform</depends>
+  <depends>com.intellij.modules.vcs</depends>
+  <depends>Git4Idea</depends>
+  <extensions defaultExtensionNs="com.intellij">
+    <projectService serviceImplementation="dev.aidiffviewer.ReviewService"/>
+    <httpRequestHandler implementation="dev.aidiffviewer.ReviewLinkHandler"/>
+    <jbProtocolCommand implementation="dev.aidiffviewer.ReviewProtocolCommand"/>
+    <diff.DiffExtension implementation="dev.aidiffviewer.ReviewDiffExtension"/>
+    <toolWindow id="AI Diff Viewer" anchor="left" secondary="true" icon="AllIcons.Actions.Diff" factoryClass="dev.aidiffviewer.ReviewToolWindowFactory"/>
+    <notificationGroup id="AI Diff Viewer" displayType="BALLOON"/>
+  </extensions>
+</idea-plugin>
