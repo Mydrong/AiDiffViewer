@@ -6,13 +6,14 @@ import com.google.gson.JsonSyntaxException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** The user's comments and the AI's answers, one event per line so that Rider and the AI can both append safely. */
+/** The user's comments and the AI's answers, one event per line so that the app and the AI can both append safely. */
 final class Comments {
   static final String USER = "user";
   static final String AI = "AI";
@@ -27,10 +28,33 @@ final class Comments {
     int line;
     String side;
     String code;
+    /** The last line of a comment on several lines, 0 on one. Its line and code are then the first one's. */
+    int endLine;
+    String endSide;
+    String endCode;
+    /** The text of those lines, for the AI. */
+    String selection;
     String text;
     long time;
     /** What a reply being typed answers, written first when it is a note nobody replied to yet. */
     transient Event start;
+    /** What is in the box while the user is typing. Null for a draft that was saved. */
+    transient String typed;
+
+    /** Whether it is a draft to keep, with `text` as it was saved. */
+    boolean isSaved() { return text != null && !text.isEmpty(); }
+
+    /** What would be sent now: what is being typed, or else what was saved. */
+    String unsentText() { return typed != null && !typed.isBlank() ? typed.strip() : text == null ? "" : text; }
+
+    /** Changes whenever a draft looks different, but not while it is being typed. */
+    String draftState() { return typed != null ? "typing" : "saved " + text; }
+  }
+
+  /** How a draft is kept in its file. */
+  private static final class SavedDraft {
+    Event comment;
+    Event start;
   }
 
   record Message(String from, String text) {}
@@ -63,6 +87,12 @@ final class Comments {
 
     boolean isWaiting() { return messages.getLast().from().equals(USER); }
 
+    /** Changes whenever something new is written, which brings a hidden thread back. */
+    String textKey() {
+      String said = note == null ? messages.getFirst().text() : note.title + "\0" + note.text;
+      return Approvals.hash(id() + "\0" + said + "\0" + messages.stream().skip(1).map(Message::text).toList());
+    }
+
     /** Changes whenever the thread looks different. */
     String state() { return messages.size() + "/" + isSeen + (note == null ? "" : "/" + note.step + note.title + "/" + note.text); }
   }
@@ -91,6 +121,8 @@ final class Comments {
           thread.lastTime = event.time;
         }
         case "seen" -> thread.isSeen = true;
+        // The AI could not be reached after all.
+        case "unseen" -> thread.isSeen = false;
         case "resolve" -> {
           thread.isResolved = true;
           thread.resolvedText = event.text;
@@ -120,9 +152,55 @@ final class Comments {
     return shown;
   }
 
-  static void append(Path file, Event event) throws IOException {
-    event.time = System.currentTimeMillis();
+  static Path hiddenFileFor(Path folder, String reviewId) { return folder.resolve("hidden").resolve(reviewId + ".txt"); }
+
+  static void append(Path file, Event event) throws IOException { append(file, List.of(event)); }
+
+  /** Writes them in one go, so that an AI that is listening gets all of them together. */
+  static void append(Path file, List<Event> events) throws IOException {
+    StringBuilder lines = new StringBuilder();
+    for (Event event : events) {
+      event.time = System.currentTimeMillis();
+      lines.append(new Gson().toJson(event)).append('\n');
+    }
     Files.createDirectories(file.getParent());
-    Files.writeString(file, new Gson().toJson(event) + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    Files.writeString(file, lines, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+  }
+
+  // Drafts, which the AI does not see
+
+  static Path draftsFileFor(Path folder, String reviewId) { return folder.resolve("drafts").resolve(reviewId + ".json"); }
+
+  static List<Event> loadDrafts(Path file) throws IOException {
+    List<Event> drafts = new ArrayList<>();
+    if (!Files.isRegularFile(file)) return drafts;
+    try {
+      SavedDraft[] saved = new Gson().fromJson(Files.readString(file), SavedDraft[].class);
+      for (SavedDraft draft : saved == null ? new SavedDraft[0] : saved) {
+        draft.comment.start = draft.start;
+        drafts.add(draft.comment);
+      }
+    } catch (JsonSyntaxException e) {
+      throw new IOException(file + " is not valid JSON", e);
+    }
+    return drafts;
+  }
+
+  static void saveDrafts(Path file, List<Event> drafts) throws IOException {
+    List<SavedDraft> saved = drafts.stream().filter(Event::isSaved).map(draft -> {
+      SavedDraft result = new SavedDraft();
+      result.comment = draft;
+      result.start = draft.start;
+      return result;
+    }).toList();
+    if (saved.isEmpty()) {
+      Files.deleteIfExists(file);
+      return;
+    }
+    Files.createDirectories(file.getParent());
+    // Replaced in one step, so that a crash cannot leave half of it.
+    Path written = file.resolveSibling(file.getFileName() + ".new");
+    Files.writeString(written, new Gson().toJson(saved));
+    Files.move(written, file, StandardCopyOption.REPLACE_EXISTING);
   }
 }

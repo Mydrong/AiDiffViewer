@@ -1,5 +1,5 @@
-# Prints what is said: "~words so far", then "=finished phrase". Ends with Rider. -Wav listens to a recording, for tests.
-param([int]$RiderPid, [string]$Wav)
+# Prints what is said: "~words so far", then "=finished phrase". Ends with the app. -Wav listens to a recording, for tests.
+param([int]$AppPid, [string]$Wav)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 try {
@@ -27,5 +27,5 @@ while ($true) {
       'SpeechRecognitionRejected' { [Console]::Out.WriteLine('=') }
       'RecognizeCompleted' { exit 0 }
     }
-  } elseif ($RiderPid -and -not (Get-Process -Id $RiderPid -ErrorAction SilentlyContinue)) { exit 0 }
+  } elseif ($AppPid -and -not (Get-Process -Id $AppPid -ErrorAction SilentlyContinue)) { exit 0 }
 }

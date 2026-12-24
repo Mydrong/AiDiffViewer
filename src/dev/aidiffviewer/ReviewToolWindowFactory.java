@@ -31,6 +31,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /** The side panel: the project's saved reviews, or the open review's steps and the files no step mentions. */
 public final class ReviewToolWindowFactory implements ToolWindowFactory, DumbAware {
@@ -41,6 +43,7 @@ public final class ReviewToolWindowFactory implements ToolWindowFactory, DumbAwa
 
   private static final class StepsPanel extends JPanel {
     private static final int WATCH_MS = 1500;
+    private static final int DRAFT_LENGTH = 40;
 
     private final ReviewService service;
     private final JEditorPane page = InlineBox.html("", this::follow);
@@ -71,6 +74,9 @@ public final class ReviewToolWindowFactory implements ToolWindowFactory, DumbAwa
       service.onChanged(this::render);
       service.onReviewUpdated(this::renderOpened, window.getDisposable());
       service.onCommentsChanged(() -> {
+        if (service.opened() != null) renderOpened();
+      }, window.getDisposable());
+      service.onNews(() -> {
         if (service.opened() != null) renderOpened();
       }, window.getDisposable());
       render();
@@ -113,14 +119,19 @@ public final class ReviewToolWindowFactory implements ToolWindowFactory, DumbAwa
       notes = new ArrayList<>();
       StringBuilder html = new StringBuilder("<html><body><h3>").append(Markup.toHtml(review.title).replaceAll("</?p[^>]*>", ""))
           .append("</h3>").append(Markup.toHtml(review.overview));
+      appendDrafts(html);
+      appendIterations(html);
       appendComments(html);
+      Set<String> changed = service.iterations().stream().filter(service::isNew).flatMap(iteration -> iteration.files.stream())
+          .map(String::toLowerCase).collect(Collectors.toSet());
       for (int i = 0; i < review.steps.size(); i++) {
         Review.Step step = review.steps.get(i);
         html.append("<p style='margin:12px 0 2px 0'><b>").append(i + 1).append(". ")
             .append(Markup.toHtml(step.title).replaceAll("</?p[^>]*>", "")).append("</b></p>").append(Markup.toHtml(step.summary));
         for (Review.Note note : step.notes) {
           html.append("<div style='margin-left:10px'><a href='n").append(notes.size()).append("'>")
-              .append(fileName(note.file)).append(':').append(note.line).append("</a></div>");
+              .append(fileName(note.file)).append(':').append(note.line).append("</a>")
+              .append(changed.contains(note.file.toLowerCase()) ? gray(" changed") : "").append("</div>");
           notes.add(note);
         }
       }
@@ -169,10 +180,44 @@ public final class ReviewToolWindowFactory implements ToolWindowFactory, DumbAwa
       try {
         Files.deleteIfExists(Review.fileFor(review.id));
         Files.deleteIfExists(Comments.fileFor(Review.FOLDER, review.id));
+        Files.deleteIfExists(News.fileFor(Review.FOLDER, review.id));
+        Files.deleteIfExists(Comments.hiddenFileFor(Review.FOLDER, review.id));
+        Files.deleteIfExists(Push.fileFor(Review.FOLDER, review.id));
+        service.deleteDraftsOf(review.id);
+        Iterations.delete(Iterations.folderFor(Review.FOLDER, review.id));
       } catch (IOException e) {
         service.warn("Could not delete the review: " + e.getMessage());
       }
       renderSaved();
+    }
+
+    private void appendDrafts(StringBuilder html) {
+      List<Comments.Event> drafts = service.savedDrafts();
+      if (drafts.isEmpty()) return;
+      html.append("<p style='margin:12px 0 2px 0'><b>Drafts</b> &nbsp; <a href='s0'>Send all</a></p>");
+      for (int i = 0; i < drafts.size(); i++) {
+        ReviewService.Location at = service.locationOf(drafts.get(i));
+        String text = StringUtil.shortenTextWithEllipsis(drafts.get(i).text.replaceAll("\\s+", " "), DRAFT_LENGTH, 0);
+        html.append("<div style='margin-left:10px'><a href='u").append(i).append("'>").append(fileName(at.file())).append(':').append(at.line())
+            .append("</a> ").append(gray(StringUtil.escapeXmlEntities(text))).append("</div>");
+      }
+    }
+
+    private void appendIterations(StringBuilder html) {
+      if (service.iterations().isEmpty()) return;
+      html.append("<p style='margin:12px 0 2px 0'><b>Iterations</b></p>");
+      appendIteration(html, 0, "All", "", false);
+      for (Iterations.Iteration iteration : service.iterations())
+        appendIteration(html, iteration.number, String.valueOf(iteration.number), ": " + Markup.inlineHtml(iteration.summary), service.isNew(iteration));
+    }
+
+    private void appendIteration(StringBuilder html, int number, String name, String summary, boolean isNew) {
+      html.append("<div style='margin-left:10px'><a href='i").append(number).append("'>").append(name).append("</a>").append(summary)
+          .append(isNew ? gray(" new") : service.shownIteration() == number ? gray(" shown") : "").append("</div>");
+    }
+
+    private static String gray(String text) {
+      return "<span style='color:#" + ColorUtil.toHex(UIUtil.getContextHelpForeground()) + "'>" + text + "</span>";
     }
 
     private void appendComments(StringBuilder html) {
@@ -211,8 +256,11 @@ public final class ReviewToolWindowFactory implements ToolWindowFactory, DumbAwa
       }
       int index = Integer.parseInt(link.substring(1));
       if (link.startsWith("r")) service.open(saved.get(index), null);
+      else if (link.startsWith("i")) service.showIteration(index);
       else if (link.startsWith("d")) delete(saved.get(index));
       else if (link.startsWith("f")) service.showLeftOut(List.copyOf(service.opened().leftOut.keySet()).get(index));
+      else if (link.startsWith("s")) service.send(service.savedDrafts());
+      else if (link.startsWith("u")) service.goTo(service.locationOf(service.savedDrafts().get(index)));
       else if (link.startsWith("c")) service.goTo(service.conversations().get(index).location());
       else show(index);
     }

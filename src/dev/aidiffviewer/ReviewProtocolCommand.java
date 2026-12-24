@@ -6,7 +6,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 
-/** Answers jetbrains://rider/ai-diff-viewer/<id>, which starts Rider when it is closed. */
+/** Answers jetbrains://<app>/ai-diff-viewer/<id>, which starts the app when it is closed. */
 public final class ReviewProtocolCommand extends JBProtocolCommand {
   public ReviewProtocolCommand() { super("ai-diff-viewer"); }
 

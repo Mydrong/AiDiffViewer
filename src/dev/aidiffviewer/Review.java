@@ -4,10 +4,10 @@ import com.google.gson.Gson;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.util.TextRange;
-import com.intellij.openapi.util.io.FileUtil;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -76,7 +76,9 @@ public final class Review {
   /** The state of the file this was read from. */
   transient String stamp = "";
 
-  static final Path FOLDER = Path.of(System.getProperty("user.home"), ".ai-diff-viewer");
+  /** The variable gives tests a folder of their own; the skill's scripts read it too. */
+  static final Path FOLDER = System.getenv("AI_DIFF_VIEWER_HOME") != null ? Path.of(System.getenv("AI_DIFF_VIEWER_HOME"))
+      : Path.of(System.getProperty("user.home"), ".ai-diff-viewer");
 
   private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{1,80}");
   private static final Pattern REVISION = Pattern.compile("[A-Za-z0-9_./~^@{}][A-Za-z0-9_./~^@{}-]*");
@@ -110,13 +112,24 @@ public final class Review {
         String name = path.getFileName().toString();
         Review review = load(name.substring(0, name.length() - ".json".length()), path);
         review.modified = Files.getLastModifiedTime(path).toMillis();
-        if (FileUtil.pathsEqual(review.project, project)) found.add(review);
+        if (review.distanceFrom(project) >= 0) found.add(review);
       } catch (IOException e) {
         Logger.getInstance(Review.class).warn("Skipped " + path, e);
       }
     }
     found.sort(Comparator.comparingLong((Review review) -> review.modified).reversed());
     return found;
+  }
+
+  /** How many folders apart the review's repository and an open project are; -1 when neither is inside the other. */
+  int distanceFrom(String openProject) {
+    if (openProject == null) return -1;
+    try {
+      Path here = Path.of(project).normalize(), there = Path.of(openProject).normalize();
+      return here.startsWith(there) || there.startsWith(here) ? Math.abs(here.getNameCount() - there.getNameCount()) : -1;
+    } catch (InvalidPathException e) {
+      return -1;
+    }
   }
 
   /** Changes whenever a review file is added, removed or edited. */

@@ -1,14 +1,15 @@
 <idea-plugin>
   <id>dev.aidiffviewer</id>
   <name>AI Diff Viewer</name>
-  <version>0.4.0</version>
+  <version>0.10.0</version>
   <vendor>Local</vendor>
-  <description><![CDATA[Shows AI-written reviews inline on the diff, in the order the AI chose.]]></description>
+  <description><![CDATA[Shows a diff with an AI's notes under the changed lines, in the order the AI chose. Reply to its notes, comment on any line, and mark blocks LGTM.]]></description>
   <idea-version since-build="263" until-build="263.*"/>
   <depends>com.intellij.modules.platform</depends>
   <depends>com.intellij.modules.vcs</depends>
   <depends>Git4Idea</depends>
   <extensions defaultExtensionNs="com.intellij">
+    <postStartupActivity implementation="dev.aidiffviewer.App"/>
     <projectService serviceImplementation="dev.aidiffviewer.ReviewService"/>
     <httpRequestHandler implementation="dev.aidiffviewer.ReviewLinkHandler"/>
     <jbProtocolCommand implementation="dev.aidiffviewer.ReviewProtocolCommand"/>

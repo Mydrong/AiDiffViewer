@@ -6,6 +6,8 @@ import com.intellij.diff.FrameDiffTool;
 import com.intellij.diff.requests.DiffRequest;
 import com.intellij.diff.tools.combined.CombinedBlockId;
 import com.intellij.diff.tools.util.base.DiffViewerBase;
+import com.intellij.diff.util.Side;
+import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.util.Key;
 
 /** Turns every file diff opened for a review, unified or split, into a {@link ReviewViewer}. */
@@ -15,7 +17,13 @@ public final class ReviewDiffExtension extends DiffExtension {
     Review review() { return opened.review; }
   }
 
+  /** Both sides of the whole diff, for a request that shows one round. A side the file is not on is null. */
+  record Current(Document before, Document after) {
+    Document side(Side side) { return side.select(before, after); }
+  }
+
   static final Key<Target> TARGET = Key.create("AiDiffViewer.Target");
+  static final Key<Current> CURRENT = Key.create("AiDiffViewer.Current");
   static final Key<Boolean> NOTES_READY = Key.create("AiDiffViewer.NotesReady");
 
   @Override

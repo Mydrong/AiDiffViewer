@@ -46,6 +46,18 @@ final class LinesTest {
     ReviewTest.check("scope start: none at the outer level", CodeLines.scopeStart(CODE, 15) == 15);
     ReviewTest.check("next block", CodeLines.nextBlockEnd(CODE, 14) == 23);
 
+    List<String> python = List.of("import os", "", "def first(a):", "    if a:", "        run()", "    return a", "", "", "def second():", "    stop()", "", "third()");
+    ReviewTest.check("python: scope end", CodeLines.scopeEnd(python, 3) == 5 && CodeLines.scopeEnd(python, 2) == 8 && CodeLines.scopeEnd(python, 11) == 12);
+    ReviewTest.check("python: scope start", CodeLines.scopeStart(python, 4) == 3 && CodeLines.scopeStart(python, 5) == 2);
+    ReviewTest.check("python: next block", CodeLines.nextBlockEnd(python, 1) == 6 && CodeLines.nextBlockEnd(python, 7) == 10);
+    List<String> ruby = List.of("def first(a)", "  run a", "end", "", "def second", "  stop", "end");
+    ReviewTest.check("ruby: scopes", CodeLines.scopeEnd(ruby, 0) == 3 && CodeLines.scopeStart(ruby, 6) == 4 && CodeLines.nextBlockEnd(ruby, 3) == 7);
+    List<String> js = List.of("function first(", "  a,", ") {", "  run(a)", "}", "", "if (x) {", "  a()", "} else {", "  b()", "}");
+    ReviewTest.check("javascript: next block", CodeLines.nextBlockEnd(js, 0) == 5 && CodeLines.nextBlockEnd(js, 5) == 11);
+    for (String line : new String[]{"const fs = require('fs')", "require_relative 'a/b'", "use App\\Models\\User;", "from a import b  # why", "require_once('a.php');", "@use 'theme';"})
+      ReviewTest.check("import: " + line, CodeLines.onlyImports(List.of(line)));
+    ReviewTest.check("code that only looks like an import", !CodeLines.onlyImports(List.of("const a = b")) && !CodeLines.onlyImports(List.of("open(file)")) && !CodeLines.onlyImports(List.of("require(a > 0)")));
+
     ReviewTest.check("imports", CodeLines.onlyImports(List.of("#include <a>", "", "using namespace Lumina;", "using System.Linq;", "class CWorld;", "import x from 'y'")));
     ReviewTest.check("code is not an import", !CodeLines.onlyImports(List.of("using FList = TVector<int>;"))
         && !CodeLines.onlyImports(List.of("class A { };")) && !CodeLines.onlyImports(List.of("important();")));
@@ -58,16 +70,22 @@ final class LinesTest {
     ReviewTest.check("hides a change", text(one).equals("[0, 20, 0, 18] [24, 40, 26, 42]") && split.changesInside(one.getFirst(), List.of(new int[]{10, 12, 10, 10})).size() == 1);
     ReviewTest.check("keeps an old line and its change", text(split.initial(List.of(), List.of(new int[]{0, 11}), 2)).equals("[0, 8, 0, 8] [14, 40, 12, 42]"));
     ReviewTest.check("keeps an unchanged old line", text(split.initial(List.of(), List.of(new int[]{0, 30}), 1)).equals("[0, 29, 0, 31] [32, 40, 34, 42]"));
-    ReviewTest.check("+10 at the file's start grows from below", Arrays.toString(split.showMore(new int[]{0, 20, 0, 18}, 10)).equals("[0, 8, 0, 8]"));
-    ReviewTest.check("+10 at the file's end grows from above", Arrays.toString(split.showMore(new int[]{24, 40, 26, 42}, 10)).equals("[34, 40, 36, 42]"));
-    ReviewTest.check("+10 twice as long shows all", split.showMore(new int[]{14, 20, 12, 18}, 10) == null);
+    ReviewTest.check("+10 at the file's start grows from below", Arrays.toString(split.showMore(new int[]{0, 20, 0, 18}, 10, false)).equals("[0, 8, 0, 8]"));
+    ReviewTest.check("+10 at the file's end grows from above", Arrays.toString(split.showMore(new int[]{24, 40, 26, 42}, 10, true)).equals("[34, 40, 36, 42]"));
+    ReviewTest.check("+10 twice as long shows all", split.showMore(new int[]{14, 20, 12, 18}, 10, true) == null);
 
     HiddenLines unified = new HiddenLines(new int[]{CODE.size()}, List.of());
-    ReviewTest.check("+scope", Arrays.toString(unified.showScope(new int[]{10, 23}, CODE)).equals("[12, 23]"));
+    ReviewTest.check("+scope", Arrays.toString(unified.showScope(new int[]{10, 23}, CODE, true)).equals("[12, 23]"));
+    List<String> functions = List.of("int A()", "{", "\treturn 1;", "}", "", "// B", "int B()", "{", "\treturn 2;", "}", "", "int C()");
+    ReviewTest.check("+scope from below shows the block before", CodeLines.previousBlockStart(functions, 11) == 5);
     keepsSidesAligned();
     comments();
+    drafts();
+    hiding();
+    unseen();
     noteThreads();
     approvals();
+    iterations();
   }
 
   /** Whatever is pressed, every visible unchanged line must sit beside its counterpart. */
@@ -108,7 +126,7 @@ final class LinesTest {
       List<int[]> hidden = new java.util.ArrayList<>(lines.initial(shown, List.of(new int[]{random.nextInt(2), random.nextInt(Math.min(o, n))}), context));
       for (int press = 0; press < 4 && !hidden.isEmpty(); press++) {
         int index = random.nextInt(hidden.size());
-        int[] left = lines.showMore(hidden.get(index), 1 + random.nextInt(10));
+        int[] left = lines.showMore(hidden.get(index), 1 + random.nextInt(10), random.nextBoolean());
         if (left == null) hidden.remove(index);
         else hidden.set(index, left);
       }
@@ -141,6 +159,65 @@ final class LinesTest {
     List<Comments.Thread> threads = Comments.load(file);
     ReviewTest.check("threads: answered, resolved, half-written line", Comments.shown(threads, List.of()).size() == 1 && !threads.getFirst().isWaiting()
         && threads.getFirst().messages.getFirst().text().endsWith("ü") && threads.getFirst().messages.getLast().from().equals("Claude"));
+  }
+
+  private static void unseen() throws Exception {
+    Path file = Files.createTempFile("comments", ".jsonl");
+    Files.writeString(file, "{\"type\":\"comment\",\"id\":\"a\",\"text\":\"q\"}\n{\"type\":\"seen\",\"to\":\"a\"}\n");
+    ReviewTest.check("an AI saw it", Comments.load(file).getFirst().isSeen);
+    Files.writeString(file, "{\"type\":\"unseen\",\"to\":\"a\"}\n", java.nio.file.StandardOpenOption.APPEND);
+    ReviewTest.check("a push that failed takes that back", !Comments.load(file).getFirst().isSeen);
+    Files.delete(file);
+    Path folder = Files.createTempDirectory("push");
+    ReviewTest.check("sending is on at first", Push.isOn(folder));
+    Push.setOn(folder, false);
+    ReviewTest.check("sending is off", !Push.isOn(folder));
+    Push.setOn(folder, true);
+    ReviewTest.check("sending is on again", Push.isOn(folder));
+    ReviewTest.check("no chat is known", Push.chatOf(folder, "r") == null);
+    Files.delete(folder);
+  }
+
+  private static void hiding() throws Exception {
+    Path folder = Files.createTempDirectory("hidden"), file = Comments.fileFor(folder, "r"), hidden = Comments.hiddenFileFor(folder, "r");
+    Files.createDirectories(file.getParent());
+    Files.writeString(file, "{\"type\":\"comment\",\"id\":\"a\",\"text\":\"Why?\"}\n");
+    String asked = Comments.load(file).getFirst().textKey();
+    new SavedSet(hidden).set(asked, true);
+    Files.writeString(file, "{\"type\":\"seen\",\"to\":\"a\"}\n", java.nio.file.StandardOpenOption.APPEND);
+    ReviewTest.check("a thread stays hidden", new SavedSet(hidden).contains(Comments.load(file).getFirst().textKey()));
+    Files.writeString(file, "{\"type\":\"reply\",\"to\":\"a\",\"from\":\"Claude\",\"text\":\"Because\"}\n", java.nio.file.StandardOpenOption.APPEND);
+    ReviewTest.check("an answer brings a hidden thread back", !new SavedSet(hidden).contains(Comments.load(file).getFirst().textKey()));
+    new SavedSet(hidden).set(asked, false);
+    ReviewTest.check("a hidden thread can be shown again", !new SavedSet(hidden).contains(asked));
+  }
+
+  private static void drafts() throws Exception {
+    Path folder = Files.createTempDirectory("drafts"), file = Comments.draftsFileFor(folder, "r");
+    ReviewTest.check("no drafts yet", Comments.loadDrafts(file).isEmpty());
+    Comments.Event note = new Comments.Event();
+    note.type = "comment";
+    note.id = "n1";
+    note.from = Comments.AI;
+    note.text = "A note";
+    Comments.Event reply = new Comments.Event();
+    reply.type = "reply";
+    reply.to = "n1";
+    reply.from = Comments.USER;
+    reply.text = "Why \"this\"?\nü";
+    reply.start = note;
+    reply.typed = "being changed";
+    Comments.Event unsaved = new Comments.Event();
+    unsaved.typed = "never saved";
+    Comments.saveDrafts(file, List.of(reply, unsaved));
+    List<Comments.Event> loaded = Comments.loadDrafts(file);
+    ReviewTest.check("only saved drafts are kept, as they were saved", loaded.size() == 1 && loaded.getFirst().text.equals("Why \"this\"?\nü") && loaded.getFirst().typed == null);
+    ReviewTest.check("a draft keeps what it answers", loaded.getFirst().start.id.equals("n1") && loaded.getFirst().start.text.equals("A note"));
+    ReviewTest.check("drafts are not comments", Comments.load(Comments.fileFor(folder, "r")).isEmpty());
+    Comments.append(Comments.fileFor(folder, "r"), List.of(note, loaded.getFirst()));
+    ReviewTest.check("sent together", Files.readAllLines(Comments.fileFor(folder, "r")).size() == 2 && Comments.load(Comments.fileFor(folder, "r")).getFirst().isWaiting());
+    Comments.saveDrafts(file, List.of(unsaved));
+    ReviewTest.check("no file without drafts", !Files.exists(file));
   }
 
   private static void noteThreads() throws Exception {
@@ -181,6 +258,64 @@ final class LinesTest {
     ReviewTest.check("LGTM ends when the code changes", !new Approvals(folder, "C:/x").contains(Approvals.key("A.cpp", List.of("old"), List.of("newer"), "{", "}")));
     new Approvals(folder, "C:/x").set(key, false);
     ReviewTest.check("LGTM can be taken back", !new Approvals(folder, "C:/x").contains(key));
+  }
+
+  private static void iterations() throws Exception {
+    Path folder = Files.createTempDirectory("iterations");
+    ReviewTest.check("no iterations yet", Iterations.load(folder.resolve("none")).isEmpty() && Iterations.fingerprint(folder).isEmpty());
+    for (int number : new int[]{10, 2, 1}) {
+      Path path = folder.resolve(number + "/new/Source/ü.cpp");
+      Files.createDirectories(path.getParent());
+      Files.writeString(path, "int A;");
+      Files.writeString(folder.resolve(number + "/iteration.json"), "{\"summary\":\"Round " + number + "\",\"time\":" + number * 100 + "}");
+    }
+    Files.createDirectories(folder.resolve("11/new"));
+    List<Iterations.Iteration> iterations = Iterations.load(folder);
+    ReviewTest.check("iterations in order, without an unfinished one", iterations.stream().map(iteration -> iteration.number).toList().equals(List.of(1, 2, 10)));
+    ReviewTest.check("a file only in new/ was added", iterations.getLast().files.equals(List.of("Source/ü.cpp"))
+        && iterations.getLast().before("Source/ü.cpp") == null && iterations.getLast().after("Source/ü.cpp") != null);
+
+    List<Comments.Thread> threads = List.of(answered("early", 50), answered("a", 150), answered("b", 180), answered("late", 5000), new Comments.Thread(event("open", 190)));
+    List<News.Entry> entries = News.entries(threads, iterations);
+    ReviewTest.check("news: newest first, answers under their round", entries.stream().map(entry -> entry.item().key() + entry.answers().stream().map(News.Item::key).toList()).toList()
+        .equals(List.of("late@5000[]", "iteration 10[]", "iteration 2[a@150, b@180]", "early@50[]")));
+
+    Path file = News.fileFor(folder, "r");
+    ReviewTest.check("what was there at first is not news", entries.stream().noneMatch(entry -> isNew(file, entry.item())));
+    Files.writeString(file, "until 120\n");
+    News.Item round = entries.get(2).item(), answer = entries.get(2).answers().getFirst();
+    ReviewTest.check("later things are news", isNew(file, round) && isNew(file, answer) && !isNew(file, entries.getLast().item()));
+    new News(file).see(answer);
+    ReviewTest.check("one seen", isNew(file, round) && !isNew(file, answer));
+    new News(file).seeAll();
+    ReviewTest.check("all seen", !isNew(file, round));
+
+    var before = new com.intellij.openapi.editor.impl.DocumentImpl("a\n}\nb\n}\nc\n");
+    var after = new com.intellij.openapi.editor.impl.DocumentImpl("new\na\n}\n}\nc\n");
+    ReviewTest.check("a line in another version", ReviewViewer.sameLine(before, after, 0) == 1 && ReviewViewer.sameLine(before, after, 2) == -1
+        && ReviewViewer.sameLine(before, after, 3) == 3 && ReviewViewer.sameLine(after, before, 0) == -1);
+  }
+
+  private static boolean isNew(Path file, News.Item item) {
+    try {
+      return new News(file).isNew(item);
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
+  }
+
+  private static Comments.Thread answered(String id, long time) {
+    Comments.Thread thread = new Comments.Thread(event(id, time - 1));
+    thread.messages.add(new Comments.Message("Claude", "Yes"));
+    thread.lastTime = time;
+    return thread;
+  }
+
+  private static Comments.Event event(String id, long time) {
+    Comments.Event event = new Comments.Event();
+    event.id = id;
+    event.time = time;
+    return event;
   }
 
   private static String text(List<int[]> ranges) { return String.join(" ", ranges.stream().map(Arrays::toString).toList()); }

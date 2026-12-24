@@ -2,6 +2,7 @@ package dev.aidiffviewer;
 
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.CommonShortcuts;
+import com.intellij.openapi.actionSystem.CustomShortcutSet;
 import com.intellij.openapi.editor.event.DocumentEvent;
 import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.editor.ex.EditorEx;
@@ -18,7 +19,7 @@ import javax.swing.JPanel;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
-import java.util.function.Consumer;
+import java.util.List;
 
 /** Where a comment or a reply is typed. */
 final class DraftBox extends InlineBox {
@@ -29,11 +30,10 @@ final class DraftBox extends InlineBox {
   /** Null where there is no recognizer. */
   private final Dictation dictation;
 
-  DraftBox(Project project, EditorEx editor, Comments.Event draft, String placeholder,
-           Consumer<String> onEdit, Consumer<String> onSend, Runnable onCancel) {
+  DraftBox(ReviewService service, Project project, EditorEx editor, Comments.Event draft, String placeholder) {
     super(editor, COMMENT_ACCENT, COMMENT_BACKGROUND);
     this.draft = draft;
-    field = new EditorTextField(draft.text, project, PlainTextFileType.INSTANCE);
+    field = new EditorTextField(draft.typed, project, PlainTextFileType.INSTANCE);
     field.setOneLineMode(false);
     field.setPlaceholder(placeholder);
     field.setShowPlaceholderWhenFocused(true);
@@ -53,21 +53,27 @@ final class DraftBox extends InlineBox {
     add(frame);
 
     Runnable send = () -> {
-      if (!field.getText().isBlank()) onSend.accept(field.getText().strip());
+      if (!field.getText().isBlank()) service.send(List.of(draft));
     };
+    Runnable save = () -> {
+      if (!field.getText().isBlank()) service.saveDraft(draft);
+    };
+    Runnable cancel = () -> service.cancelDraft(draft);
     JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
     buttons.setOpaque(false);
     buttons.add(new LinkButton("Send", "Send (Ctrl+Enter)", send));
-    buttons.add(new LinkButton("Cancel", "Throw this away (Esc)", onCancel));
+    buttons.add(new LinkButton("Save Draft", "Keep this to send later, with your other drafts (Ctrl+S)", save));
+    buttons.add(new LinkButton("Cancel", draft.isSaved() ? "Go back to the saved draft (Esc)" : "Throw this away (Esc)", cancel));
     dictation = Dictation.isAvailable() ? addMicrophone(buttons) : null;
     add(buttons);
 
     shortcut(send, CommonShortcuts.getCtrlEnter());
-    shortcut(onCancel, CommonShortcuts.ESCAPE);
+    shortcut(save, CustomShortcutSet.fromString("ctrl S", "meta S"));
+    shortcut(cancel, CommonShortcuts.ESCAPE);
     field.addDocumentListener(new DocumentListener() {
       @Override
       public void documentChanged(DocumentEvent event) {
-        onEdit.accept(field.getText());
+        draft.typed = field.getText();
         javax.swing.SwingUtilities.invokeLater(DraftBox.this::resized);
       }
     });

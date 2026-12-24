@@ -13,7 +13,7 @@ import java.awt.Color;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Narrows Rider's diff colors from whole lines to the text that changed; the gutter keeps its marker. */
+/** Narrows the app's diff colors from whole lines to the text that changed; the gutter keeps its marker. */
 final class ChangedText {
   /** Darcula draws deletions gray, which reads as disabled rather than removed. */
   private static final Color DELETED = new JBColor(0xFFD3D0, 0x6B3434);

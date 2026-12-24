@@ -105,7 +105,7 @@ final class Headers {
   @SuppressWarnings("unchecked")
   private static Map<CombinedBlockId, ?> blocks(CombinedDiffViewer viewer) { return field(viewer, "diffBlocks"); }
 
-  /** Rider offers no other way to reach these. */
+  /** There is no other way to reach these. */
   @SuppressWarnings("unchecked")
   private static <T> T field(Object owner, String name) {
     try {
@@ -113,11 +113,11 @@ final class Headers {
       field.setAccessible(true);
       return (T) field.get(owner);
     } catch (ReflectiveOperationException e) {
-      throw new IllegalStateException("This version of Rider draws file headers differently", e);
+      throw new IllegalStateException("This version of " + App.name() + " draws file headers differently", e);
     }
   }
 
-  /** Paints over the header's background, which Rider resets on hover and selection, but under its text. */
+  /** Paints over the header's background, which the app resets on hover and selection, but under its text. */
   private record Tint(Border inner, Color color) implements Border {
     @Override
     public void paintBorder(Component component, Graphics g, int x, int y, int width, int height) {

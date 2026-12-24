@@ -42,6 +42,15 @@ final class Place {
     return null;
   }
 
+  static Place top(CombinedBlockId file) { return new Place(file, null, 0); }
+
+  /** For going back to it once more. */
+  Place again() { return new Place(file, line, below); }
+
+  boolean isSameAs(Place other) {
+    return file.equals(other.file) && (line == null || other.line == null ? line == other.line : line.line() == other.line.line() && line.isOld() == other.line.isOld());
+  }
+
   CombinedBlockId file() { return file; }
 
   /** The same place, or the next file that is left when this one is gone. */

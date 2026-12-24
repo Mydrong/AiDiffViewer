@@ -14,9 +14,10 @@ import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.project.Project;
 
 import javax.swing.Timer;
+import java.awt.BorderLayout;
 import java.util.List;
 
-/** The review's diff tab. Its own place keeps its view settings apart from Rider's other diffs. */
+/** The review's diff tab. Its own place keeps its view settings apart from the app's other diffs. */
 final class ReviewDiffFile extends CombinedDiffVirtualFile {
   private static final String PLACE = "AiDiffViewer";
   private static final String DEFAULTS_SET = "ai.diff.viewer.defaults.set";
@@ -44,7 +45,7 @@ final class ReviewDiffFile extends CombinedDiffVirtualFile {
     return isNew;
   }
 
-  /** Replaces the files shown. Rider makes a new viewer for them. */
+  /** Replaces the files shown. The app makes a new viewer for them. */
   void setBlocks(List<CombinedBlockProducer> blocks) {
     this.blocks = blocks;
     if (isShown()) shown.setBlocks(blocks);
@@ -63,17 +64,30 @@ final class ReviewDiffFile extends CombinedDiffVirtualFile {
   public CombinedDiffComponentProcessor createViewer(Project project) {
     collapseUnchangedOnFirstUse();
     var processor = CombinedDiffManager.Companion.getInstance(project).createProcessor(PLACE, List.of(), List.of());
+    ReviewService service = ReviewService.get(project);
+    // The app fills its bar as soon as it has files.
+    DiffBar bar = new DiffBar(service, processor.getContext(), processor.getComponent(), processor.getDisposable());
+    BottomScrollBars scrollBars = new BottomScrollBars();
+    processor.getComponent().add(scrollBars, BorderLayout.SOUTH);
     processor.setBlocks(blocks);
     shown = processor;
-    // Rider fills the viewer a little later, makes a new one when switching to unified, and announces neither.
+    // The app fills the viewer a little later, makes a new one when switching to unified, and announces neither.
     Timer decorate = new Timer(DECORATE_MS, null);
     decorate.addActionListener(event -> {
       if (processor.getDisposable().isDisposed()) decorate.stop();
-      else if (viewer() != null) Headers.decorate(viewer());
+      else if (viewer() != null) {
+        Headers.decorate(viewer());
+        bar.addBell();
+        scrollBars.update(viewer(), blocks.stream().map(CombinedBlockProducer::getId).toList());
+      }
     });
     decorate.start();
-    return processor;
+    return new ReviewProcessor(processor, service, this);
   }
+
+  /** Back and Forward go to places in a review whatever the app is set to do for other diffs. */
+  @Override
+  public boolean isIncludedInDocumentHistory(Project project) { return true; }
 
   /** Null until the tab has drawn itself. */
   CombinedDiffViewer viewer() {

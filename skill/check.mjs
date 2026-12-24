@@ -1,34 +1,72 @@
-// Checks a review file against the repository it describes, then prints its link.
-import { readFileSync, existsSync } from 'node:fs'
+// Checks a review file against the repository it describes, saves its code as an iteration if asked to, then prints its link.
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
+import { chatOf, rememberChat, root } from './chat.mjs'
+import { noteIds } from './notes.mjs'
 
-const id = process.argv[2]
-if (!/^[A-Za-z0-9_-]{1,80}$/.test(id ?? '')) { console.error('usage: node check.mjs <review-id>'); process.exit(2) }
-const root = process.env.AI_DIFF_VIEWER_HOME ?? join(homedir(), '.ai-diff-viewer')
+const [id, option, summary = ''] = process.argv.slice(2)
+if (!/^[A-Za-z0-9_-]{1,80}$/.test(id ?? '') || (option !== undefined && (option !== '--save' || !summary.trim()))) {
+  console.error('usage: node check.mjs <review-id> [--save "<one line on what changed in this round>"]')
+  process.exit(2)
+}
 const review = JSON.parse(readFileSync(join(root, `${id}.json`), 'utf8'))
 const problems = []
 const base = review.base ?? 'HEAD'
 const revisions = [base, ...(review.head ? [review.head] : [])]
-const git = (...args) => execFileSync('git', ['-c', 'core.quotePath=false', '-C', review.project, ...args], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] })
+let repository = review.project
+const gitBytes = (...args) => execFileSync('git', ['-c', 'core.quotePath=false', '-C', repository, ...args], { maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] })
+const git = (...args) => gitBytes(...args).toString('utf8')
 
-const texts = new Map()
+/** Only the user's own Git settings can make this output look different, so it overrides them. */
+const diff = (...args) => git('diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--inter-hunk-context=0', '--no-renames', ...args)
+try { repository = git('rev-parse', '--show-toplevel').trim() } catch { console.log(`PROBLEM  "project" is not in a Git repository: ${review.project}`); process.exit(1) }
+
+const texts = new Map(), saved = new Map(), hunks = new Map()
 function linesOf(file, isOld) {
   const key = `${isOld}:${file}`
-  if (!texts.has(key)) texts.set(key, read(file, isOld ? base : review.head ?? null)?.split(/\r?\n/) ?? null)
+  if (!texts.has(key)) texts.set(key, read(file, isOld)?.toString('utf8').split(/\r?\n/) ?? null)
   return texts.get(key)
 }
-function read(file, revision) {
-  if (revision === null) {
-    const path = join(review.project, file)
-    return existsSync(path) ? readFileSync(path, 'utf8') : null
+function read(file, isOld) {
+  if (!isOld && !review.head) {
+    const path = join(repository, file)
+    return existsSync(path) && statSync(path).isFile() ? readFileSync(path) : null
   }
-  try { return git('show', `${revision}:${file}`) } catch { return null }
+  const revision = isOld ? base : review.head
+  if (!changed.has(file)) try { return gitBytes('show', `${revision}:${file}`) } catch { return null }
+  if (!saved.has(revision)) saved.set(revision, readAll(revision))
+  return saved.get(revision).get(file) ?? null
 }
 
-const changed = new Set(git('diff', '--name-only', '--no-renames', ...revisions).split('\n').filter(Boolean))
+/** All changed files of a revision at once, because starting Git for each one takes long. */
+function readAll(revision) {
+  const names = [...changed], files = new Map()
+  const out = execFileSync('git', ['-C', repository, 'cat-file', '--batch'], { input: names.map(file => `${revision}:${file}\n`).join(''), maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'ignore'] })
+  let at = 0
+  for (const file of names) {
+    const end = out.indexOf(10, at), [, type, size] = out.toString('utf8', at, end).match(/^[0-9a-f]+ (\w+) (\d+)$/) ?? []
+    at = end + 1
+    if (!type) continue
+    if (type === 'blob') files.set(file, out.subarray(at, at + +size))
+    at += +size + 1
+  }
+  return files
+}
+
+/** The changed parts of a file, without context. */
+function hunksOf(file) {
+  const options = ['-U0', '--ignore-cr-at-eol', '--src-prefix=a/', '--dst-prefix=b/', ...revisions]
+  if (!hunks.size) for (const part of diff(...options).split(/^(?=diff --git )/m)) {
+    const [, before, after] = part.match(/^--- (?:a\/(.+?)|\/dev\/null)\t?\r?\n\+\+\+ (?:b\/(.+?)|\/dev\/null)\t?\r?$/m) ?? []
+    hunks.set(after ?? before, part)
+  }
+  // Git quotes some names, which are looked up one by one. Without any, a missing file has only other line ends.
+  if (!hunks.has(file)) hunks.set(file, hunks.has(undefined) ? diff(...options, '--', file) : '')
+  return hunks.get(file)
+}
+
+const changed = new Set(diff('--name-only', ...revisions).split('\n').filter(Boolean))
 if (!review.head) for (const file of git('ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean)) changed.add(file)
 
 /** A note or a hide entry has to name text that is on its line. */
@@ -45,7 +83,7 @@ function checkLine(entry, where) {
 function checkLinks(text, where) {
   for (const [, label, target] of (text ?? '').matchAll(/\[([^\]]+)\]\(([^)]+)\)/g)) {
     const [, file, line, old] = target.match(/^(.+?):(\d+)(:old)?$/) ?? []
-    if (!file) { problems.push(`${where}: link "${label}" needs the form File.cpp:12`); continue }
+    if (!file) { problems.push(`${where}: link "${label}" needs the form path/file.py:12`); continue }
     const lines = linesOf(file, Boolean(old))
     if (lines === null) problems.push(`${where}: link "${label}" goes to ${file}, which does not exist on that side`)
     else if (Number(line) < 1 || Number(line) > lines.length) problems.push(`${where}: link "${label}" goes to line ${line} of ${lines.length}`)
@@ -75,7 +113,7 @@ function changedLines(file, isOld) {
   const text = linesOf(file, isOld)
   if (text === null) return []
   const numbers = linesOf(file, !isOld) === null ? text.map((_, i) => i + 1)
-    : [...git('diff', '-U0', '--no-renames', '--ignore-cr-at-eol', ...revisions, '--', file).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)]
+    : [...hunksOf(file).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)]
       .flatMap(([, oldStart, oldCount = '1', newStart, newCount = '1']) => Array.from({ length: isOld ? +oldCount : +newCount }, (_, i) => +(isOld ? oldStart : newStart) + i))
   return numbers.map(line => ({ line, text: text[line - 1].trim() })).filter(entry => entry.text)
 }
@@ -108,11 +146,8 @@ for (const { from, to } of moves) {
     problems.push(`${where}: the same only up to line ${lost[start + same - 1].line}; line ${next.line} "${next.text.slice(0, 60)}" was removed or changed. If the move ends there, set "end": ${lost[start + same - 1].line} on "from" and explain the rest in a note; if the code changed, use a note instead`)
 }
 
-/** Has to match idFor in the plugin's Review.java. */
-const keyOf = note => [note.file.toLowerCase(), note.side === 'old' ? 'old' : 'new', note.code?.trim() || `line ${note.line}`].join('\0')
-const noteId = (note, i) => note.id ?? 'n' + createHash('sha256').update(`${keyOf(note)}\0${notes.slice(0, i).filter(other => keyOf(other) === keyOf(note)).length}`).digest('hex').slice(0, 10)
-const noteIds = notes.map(noteId)
-noteIds.forEach((noteId, i) => { if (noteIds.indexOf(noteId) !== i) problems.push(`${notes[i].file}:${notes[i].line}: another note has the id ${noteId} too`) })
+const ids = noteIds(notes)
+ids.forEach((noteId, i) => { if (ids.indexOf(noteId) !== i) problems.push(`${notes[i].file}:${notes[i].line}: another note has the id ${noteId} too`) })
 
 /** Notes the user replied to that are not in the review any more. */
 const conversations = new Map()
@@ -123,7 +158,7 @@ for (const line of existsSync(commentsFile) ? readFileSync(commentsFile, 'utf8')
   if (event.type === 'comment' && event.from) conversations.set(event.id, event)
   if (event.type === 'resolve') conversations.delete(event.to)
 }
-const lostNotes = [...conversations.values()].filter(start => !noteIds.includes(start.id))
+const lostNotes = [...conversations.values()].filter(start => !ids.includes(start.id))
 
 // Read top to bottom, the notes should come up in the order of the steps.
 const files = [...new Set(notes.map(note => note.file))]
@@ -134,12 +169,13 @@ notes.forEach((note, i) => {
   if ((before.side ?? 'new') === (note.side ?? 'new') && before.line > note.line) problems.push(`${note.file}:${note.line}: comes after the note on line ${before.line}, so the notes are not in reading order`)
 })
 
-const isMinor = text => !text.trim() || /^\s*(#\s*(include|pragma once|import)\b|import\b|using\s+[\w.:]+\s*;|from\s+\S+\s+import\b|package\b)/.test(text)
+/** The same as IMPORT in the plugin's CodeLines.java, which collapses these by itself. */
+const IMPORT = /^\s*(#\s*(include|import)\b.*|#\s*pragma\s+once|import\s.*|from\s+\S+\s+import\b.*|package\s+[\w.]+\s*;?|(global\s+)?using\s+((namespace|static)\s+)?[\w.:]+\s*;|use\s+[\w:\\]+.*;|(const|let|var)\s+.*=\s*require\s*\(.*\)\s*;?|(require|include)(_relative|_once)?\s*\(?\s*['"].*|@(import|use|forward)\s.*|Imports\s+[\w.]+|open\s+[A-Z][\w.]*|(class|struct)\s+\w+\s*;)\s*((\/\/|#).*)?$/
+const isMinor = text => !text.trim() || IMPORT.test(text)
 const unexplained = []
 for (const file of files) {
   if (linesOf(file, true) === null || linesOf(file, false) === null) continue // New and deleted files are read as a whole.
-  const body = git('diff', '-U0', '--no-renames', '--ignore-cr-at-eol', ...revisions, '--', file)
-  for (const hunk of body.split(/^(?=@@ )/m).slice(1)) {
+  for (const hunk of hunksOf(file).split(/^(?=@@ )/m).slice(1)) {
     const [, oldStart, oldCount = '1', newStart, newCount = '1'] = hunk.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/)
     const lines = hunk.split('\n').slice(1).filter(line => /^[+-]/.test(line)).map(line => line.slice(1))
     const holds = entry => entry.file === file && (entry.side === 'old'
@@ -178,5 +214,69 @@ if (lostNotes.length) console.log(`The user replied to these notes, which are go
 const leftOut = [...changed].filter(file => !files.includes(file))
 if (leftOut.length) console.log(`Left out of the review: ${leftOut.join(', ')}`)
 console.log(`${files.length} of ${changed.size} changed files are in the review`)
-console.log(`jetbrains://rider/ai-diff-viewer/${id}`)
+saveIteration()
+const app = appWith(review.project)
+if (!app) console.log('No link: no JetBrains app with the plugin has opened a project yet. The review will be in its AI Diff Viewer panel.')
+else {
+  if (!app.isOpened) console.log(`${app.name} has not opened this project yet. Ask the user to open it there before using the link.`)
+  if (!chatOf(id)) rememberChat(id)
+  console.log(`Opens in ${app.name}: ${app.link}${id}`)
+}
 process.exit(problems.length ? 1 : 0)
+
+/**
+ * Copies what changed since the last iteration to iterations/<id>/<number>/old and /new, where the plugin reads it.
+ * A file missing on one side was added or deleted. iteration.json is written last: without it the folder does not count.
+ */
+function saveIteration() {
+  const folder = join(root, 'iterations', id)
+  const numbers = (existsSync(folder) ? readdirSync(folder) : []).filter(name => /^\d+$/.test(name) && existsSync(join(folder, name, 'iteration.json')))
+    .map(Number).sort((a, b) => a - b)
+  const last = numbers.at(-1) ?? 0
+  const copies = new Map()
+  for (const number of numbers) for (const side of ['old', 'new']) {
+    const from = join(folder, `${number}`, side)
+    for (const entry of existsSync(from) ? readdirSync(from, { recursive: true, withFileTypes: true }) : []) {
+      if (!entry.isFile()) continue
+      const path = join(entry.parentPath, entry.name)
+      copies.set(relative(from, path).replaceAll('\\', '/'), side === 'new' ? path : null)
+    }
+  }
+
+  const isBinary = bytes => bytes !== null && bytes.subarray(0, 8000).includes(0)
+  const plain = bytes => bytes?.toString('latin1').replaceAll('\r\n', '\n') ?? null
+  const changes = []
+  for (const file of new Set([...copies.keys(), ...changed])) {
+    const now = read(file, false)
+    if (isBinary(now)) continue
+    const copy = copies.get(file)
+    const before = copy === undefined ? read(file, true) : copy && readFileSync(copy)
+    if (!isBinary(before) && plain(before) !== plain(now)) changes.push({ file, before, now })
+  }
+
+  const since = last ? `since iteration ${last}` : 'and no iteration is saved yet'
+  if (!changes.length) return option && console.log(`No new iteration: the code did not change ${since}`)
+  if (!option) return console.log(`${changes.length} ${changes.length === 1 ? 'file' : 'files'} changed ${since}. When this round is done, run this again with --save "<one line on what changed>"`)
+  if (problems.length) return console.log('No iteration saved: fix the problems first')
+  const next = join(folder, `${last + 1}`)
+  rmSync(next, { recursive: true, force: true })
+  for (const { file, before, now } of changes) for (const [side, bytes] of [['old', before], ['new', now]]) {
+    if (bytes === null) continue
+    mkdirSync(dirname(join(next, side, file)), { recursive: true })
+    writeFileSync(join(next, side, file), bytes)
+  }
+  writeFileSync(join(next, 'iteration.json'), JSON.stringify({ summary: summary.trim(), time: Date.now() }))
+  console.log(`Saved iteration ${last + 1} with ${changes.length} changed ${changes.length === 1 ? 'file' : 'files'}`)
+}
+
+/** The app that opened the project last, or else the one that opened anything last. */
+function appWith(project) {
+  const folder = join(root, 'apps')
+  const plain = path => path.replaceAll('\\', '/').replace(/\/$/, '').toLowerCase() + '/'
+  const isRelated = path => plain(path).startsWith(plain(project)) || plain(project).startsWith(plain(path))
+  return (existsSync(folder) ? readdirSync(folder) : []).filter(file => file.endsWith('.json')).map(file => {
+    const { name, link, projects } = JSON.parse(readFileSync(join(folder, file), 'utf8'))
+    const related = Object.entries(projects).filter(([path]) => isRelated(path))
+    return { name, link, isOpened: related.length > 0, time: Math.max(...(related.length ? related : Object.entries(projects)).map(([, time]) => time)) }
+  }).sort((a, b) => b.isOpened - a.isOpened || b.time - a.time)[0]
+}

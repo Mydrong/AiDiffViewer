@@ -85,7 +85,7 @@ final class Dictation {
     List<String> command = new ArrayList<>(List.of(
         Path.of(System.getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe").toString(),
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.toString(),
-        "-RiderPid", String.valueOf(ProcessHandle.current().pid())));
+        "-AppPid", String.valueOf(ProcessHandle.current().pid())));
     String recording = System.getProperty(RECORDING_PROPERTY);
     if (recording != null) command.addAll(List.of("-Wav", recording));
     return command;

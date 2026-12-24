@@ -19,19 +19,23 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.util.function.IntConsumer;
 
-/** The plus over the line numbers of the line under the mouse; clicking it starts a comment. */
+/** The plus over the line numbers of the line under the mouse; clicking it comments on that line, or on the selected ones. */
 final class CommentButton extends JButton {
+  interface OnComment {
+    void comment(int firstLine, int lastLine);
+  }
+
   private static final Color COLOR = new JBColor(0x3574F0, 0x3574F0);
   /** Long enough to move from the line onto the button, which counts as leaving the editor. */
   private static final int HIDE_MS = 200;
 
   private final EditorEx editor;
   private final Timer hide = new Timer(HIDE_MS, event -> setVisible(false));
-  private int line = -1;
+  private int firstLine = -1;
+  private int lastLine = -1;
 
-  static void install(EditorEx editor, Disposable parent, IntConsumer onClick) {
+  static void install(EditorEx editor, Disposable parent, OnComment onClick) {
     CommentButton button = new CommentButton(editor, onClick);
     editor.getGutterComponentEx().add(button);
     editor.addEditorMouseMotionListener(new EditorMouseMotionListener() {
@@ -44,15 +48,14 @@ final class CommentButton extends JButton {
     }, parent);
   }
 
-  private CommentButton(EditorEx editor, IntConsumer onClick) {
+  private CommentButton(EditorEx editor, OnComment onClick) {
     this.editor = editor;
     hide.setRepeats(false);
     setVisible(false);
     setFocusable(false);
     setOpaque(false);
-    setToolTipText("Comment on this line");
     setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-    addActionListener(event -> onClick.accept(line));
+    addActionListener(event -> onClick.comment(firstLine, lastLine));
     addMouseListener(new MouseAdapter() {
       @Override
       public void mouseEntered(MouseEvent event) { hide.stop(); }
@@ -74,7 +77,7 @@ final class CommentButton extends JButton {
       return;
     }
     hide.stop();
-    line = hovered;
+    selectLines(hovered);
     var gutter = editor.getGutterComponentEx();
     int size = editor.getLineHeight() - 2;
     int x = gutter.getLineNumberAreaOffset() + gutter.getLineNumberAreaWidth() - size;
@@ -82,6 +85,24 @@ final class CommentButton extends JButton {
     if (editor.getVerticalScrollbarOrientation() == EditorEx.VERTICAL_SCROLLBAR_LEFT) x = gutter.getWidth() - x - size;
     setBounds(Math.max(0, x), top + 1, size, size);
     setVisible(true);
+  }
+
+  /** All the selected lines when the mouse is on one of them, else only that one. */
+  private void selectLines(int hovered) {
+    firstLine = hovered;
+    lastLine = hovered;
+    var selection = editor.getSelectionModel();
+    if (selection.hasSelection()) {
+      var document = editor.getDocument();
+      int first = document.getLineNumber(selection.getSelectionStart());
+      // A selection that ends at the start of a line does not include it.
+      int last = document.getLineNumber(selection.getSelectionEnd() - 1);
+      if (first < last && first <= hovered && hovered <= document.getLineNumber(selection.getSelectionEnd())) {
+        firstLine = first;
+        lastLine = last;
+      }
+    }
+    setToolTipText(firstLine == lastLine ? "Comment on this line" : "Comment on the " + (lastLine - firstLine + 1) + " selected lines");
   }
 
   @Override

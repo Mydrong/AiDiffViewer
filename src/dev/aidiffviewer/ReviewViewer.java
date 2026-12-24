@@ -16,11 +16,18 @@ import com.intellij.openapi.editor.EditorKind;
 import com.intellij.openapi.editor.Inlay;
 import com.intellij.openapi.editor.ex.EditorEx;
 import com.intellij.openapi.editor.impl.EditorEmbeddedComponentManager;
+import com.intellij.openapi.editor.markup.HighlighterLayer;
+import com.intellij.openapi.editor.markup.HighlighterTargetArea;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
+import com.intellij.openapi.editor.markup.TextAttributes;
 import com.intellij.openapi.util.Disposer;
+import com.intellij.ui.JBColor;
+import com.intellij.util.diff.Diff;
+import com.intellij.util.diff.FilesTooBigForDiffException;
 
 import javax.swing.JPanel;
 import javax.swing.JViewport;
+import java.awt.Color;
 import java.awt.GridBagLayout;
 import java.awt.Point;
 import java.util.ArrayList;
@@ -31,6 +38,9 @@ import java.util.Map;
 
 /** One file's diff in a review: its notes, comments, changed-text colors and collapsed parts. */
 final class ReviewViewer implements Folds.Rules {
+  /** Behind the lines of a comment on several of them. */
+  private static final Color COMMENTED = new JBColor(0xDCE8FF, 0x2F3B52);
+
   /** An editor line, and the editor that shows it. */
   record Position(EditorEx editor, int line) {}
 
@@ -41,6 +51,8 @@ final class ReviewViewer implements Folds.Rules {
   private final DiffViewerBase viewer;
   private final DiffRequest request;
   private final ReviewDiffExtension.Target target;
+  /** The whole diff's text when this shows one round, which notes and comments are not about. Null otherwise. */
+  private final ReviewDiffExtension.Current current;
   private final Folds folds;
   private final FoldTabs tabs;
   /** Where the code of a deleted file went; null when the file still exists. */
@@ -49,6 +61,8 @@ final class ReviewViewer implements Folds.Rules {
   /** Shown threads and drafts by their key, with the state they were drawn in. */
   private final Map<String, Inlay<?>> comments = new HashMap<>();
   private final Map<String, String> drawn = new HashMap<>();
+  private final List<RangeHighlighter> toggles = new ArrayList<>();
+  private final List<RangeHighlighter> ranges = new ArrayList<>();
   private boolean isCollapsedForApproval;
 
   ReviewViewer(ReviewService service, DiffViewerBase viewer, DiffRequest request, ReviewDiffExtension.Target target) {
@@ -56,11 +70,12 @@ final class ReviewViewer implements Folds.Rules {
     this.viewer = viewer;
     this.request = request;
     this.target = target;
+    current = request.getUserData(ReviewDiffExtension.CURRENT);
     folds = Folds.of(viewer, this, this::foldsChanged);
     tabs = folds == null ? null : new FoldTabs(folds, () -> service.fileHeaderHeight(target.blockId()), viewer);
     movesOut = viewer instanceof OnesideTextDiffViewer oneside && oneside.getSide() == Side.LEFT
         ? new CodeOverlay(oneside.getEditor(), () -> service.fileHeaderHeight(target.blockId()), viewer) : null;
-    for (EditorEx editor : editors()) CommentButton.install(editor, viewer, line -> startComment(editor, line));
+    for (EditorEx editor : editors()) CommentButton.install(editor, viewer, (first, last) -> startComment(editor, first, last));
     viewer.addListener(new DiffViewerListener() {
       @Override
       protected void onAfterRediff() { refresh(); }
@@ -72,7 +87,7 @@ final class ReviewViewer implements Folds.Rules {
     if (viewer instanceof UnifiedDiffViewer unified) analyze(unified);
   }
 
-  /** The unified view copies its code colors from the two sides, which Rider only colors while an editor for them is showing. */
+  /** The unified view copies its code colors from the two sides, which the app only colors while an editor for them is showing. */
   private static void analyze(UnifiedDiffViewer unified) {
     EditorFactory factory = EditorFactory.getInstance();
     for (Side side : Side.values()) {
@@ -93,6 +108,9 @@ final class ReviewViewer implements Folds.Rules {
   private void refresh() {
     colors.forEach(RangeHighlighter::dispose);
     colors.clear();
+    // Gone first, or they would be taken for the diff's own colors.
+    ranges.forEach(RangeHighlighter::dispose);
+    ranges.clear();
 
     for (EditorEx editor : editors()) colors.addAll(ChangedText.narrow(editor));
     drawReview();
@@ -108,10 +126,10 @@ final class ReviewViewer implements Folds.Rules {
 
   private void showMovesOut() {
     movesOut.clear();
-    Document document = editors().getFirst().getDocument();
-    for (Review.Move move : target.review().moves)
-      if (move.from.file.equalsIgnoreCase(target.file()))
-        movesOut.addRight(new int[]{Review.resolveLine(document, move.from.line, move.from.code)}, moveButton(move));
+    for (Review.Move move : target.review().moves) {
+      int line = move.from.file.equalsIgnoreCase(target.file()) ? shownLine(Side.LEFT, move.from.line, move.from.code) : -1;
+      if (line >= 0) movesOut.addRight(new int[]{line}, moveButton(move));
+    }
     movesOut.place();
   }
 
@@ -123,10 +141,8 @@ final class ReviewViewer implements Folds.Rules {
 
   @Override
   public List<LinkButton> moves(Folds.Hunk hunk) {
-    Document document = document(Side.LEFT);
-    if (document == null) return List.of();
     return target.review().moves.stream().filter(move -> move.from.file.equalsIgnoreCase(target.file())).filter(move -> {
-      int line = Review.resolveLine(document, move.from.line, move.from.code);
+      int line = shownLine(Side.LEFT, move.from.line, move.from.code);
       return hunk.oldStart() <= line && line < hunk.oldEnd();
     }).map(this::moveButton).toList();
   }
@@ -148,6 +164,7 @@ final class ReviewViewer implements Folds.Rules {
   private JPanel wholeFileButtons() {
     JPanel buttons = new JPanel(new GridBagLayout());
     buttons.setOpaque(false);
+    if (!canApprove()) return buttons;
     String key = Approvals.key(target.file(), List.of(), List.of(editors().getFirst().getDocument().getText()), "", "");
     boolean isApproved = service.isApproved(key);
     if (isApproved && !isCollapsedForApproval) service.setFileCollapsed(target.blockId(), true);
@@ -165,7 +182,10 @@ final class ReviewViewer implements Folds.Rules {
   }
 
   @Override
-  public boolean isApproved(Folds.Hunk hunk) { return service.isApproved(hunk.key(target.file())); }
+  public boolean canApprove() { return current == null; }
+
+  @Override
+  public boolean isApproved(Folds.Hunk hunk) { return canApprove() && service.isApproved(hunk.key(target.file())); }
 
   @Override
   public void setApproved(Folds.Hunk hunk, boolean isApproved) { service.setApproved(hunk.key(target.file()), isApproved); }
@@ -176,9 +196,7 @@ final class ReviewViewer implements Folds.Rules {
     if (CodeLines.onlyImports(hunk.oldLines()) && CodeLines.onlyImports(hunk.newLines())) return true;
     for (Review.Note hide : target.review().hide) {
       if (!hide.file.equalsIgnoreCase(target.file())) continue;
-      Document document = document(hide.isOld() ? Side.LEFT : Side.RIGHT);
-      if (document == null) continue;
-      int line = Review.resolveLine(document, hide.line, hide.code);
+      int line = shownLine(hide.isOld() ? Side.LEFT : Side.RIGHT, hide.line, hide.code);
       if (hide.isOld() ? hunk.oldStart() <= line && line < hunk.oldEnd() : hunk.newStart() <= line && line < hunk.newEnd()) return true;
     }
     return false;
@@ -187,32 +205,115 @@ final class ReviewViewer implements Folds.Rules {
   @Override
   public List<int[]> keptLines() {
     List<Position> positions = new ArrayList<>();
-    for (Comments.Thread thread : service.threads(target.file())) positions.add(locate(thread.location()));
-    for (Comments.Event draft : service.drafts(target.file())) positions.add(locate(draft));
+    // One round shows only what it changed, not every line with a note.
+    if (current == null) for (Comments.Thread thread : service.threads(target.file())) addLines(positions, thread.start, locate(thread.location()));
+    for (Comments.Event draft : service.drafts(target.file())) addLines(positions, draft, locate(draft));
     List<EditorEx> editors = editors();
     // What is written on an approved block goes away with it.
     return positions.stream().filter(java.util.Objects::nonNull).map(position -> new int[]{editors.indexOf(position.editor()), position.line()})
         .filter(line -> !folds.isInApproved(line[0], line[1])).toList();
   }
 
+  /** Every line a comment is about. */
+  private void addLines(List<Position> positions, Comments.Event event, Position first) {
+    Position last = lastLine(event, first);
+    positions.add(first);
+    positions.add(last);
+    if (first != null && first.editor() == last.editor())
+      for (int line = first.line() + 1; line < last.line(); line++) positions.add(new Position(first.editor(), line));
+  }
+
+  /** The last line of a comment on several, where its box goes; first for one on a single line. */
+  private Position lastLine(Comments.Event event, Position first) {
+    if (first == null || event.endLine == 0) return first;
+    Position last = locate("old".equals(event.endSide) ? Side.LEFT : Side.RIGHT, event.endLine, event.endCode);
+    return last == null || last.editor() == first.editor() && last.line() < first.line() ? first : last;
+  }
+
+  private void tint(Position first, Position last) {
+    // The two sides of a split view are separate editors, so a range over both has nothing to tint.
+    if (first == null || first.equals(last) || first.editor() != last.editor()) return;
+    Document document = first.editor().getDocument();
+    TextAttributes attributes = new TextAttributes();
+    attributes.setBackgroundColor(COMMENTED);
+    // Low, so the colors on changed text stay on top.
+    ranges.add(first.editor().getMarkupModel().addRangeHighlighter(document.getLineStartOffset(first.line()),
+        document.getLineEndOffset(last.line()), HighlighterLayer.CARET_ROW + 1, attributes, HighlighterTargetArea.LINES_IN_RANGE));
+  }
+
   private Document document(Side side) {
     if (viewer instanceof TwosideTextDiffViewer two) return two.getEditor(side).getDocument();
+    if (viewer instanceof OnesideTextDiffViewer one) return one.getSide() == side ? one.getEditor().getDocument() : null;
     return viewer instanceof UnifiedDiffViewer unified ? unified.getDocument(side) : null;
+  }
+
+  /** The 0-based line here of a 1-based line of the whole diff, or -1 when it is not in what is shown. */
+  private int shownLine(Side side, int line, String code) {
+    Document shown = document(side);
+    if (shown == null) return -1;
+    if (current == null) return Review.resolveLine(shown, line, code);
+    Document whole = current.side(side);
+    return whole == null ? -1 : sameLine(whole, shown, Review.resolveLine(whole, line, code));
+  }
+
+  /** Where a line is in another version of its file, or -1 when that does not have it. */
+  static int sameLine(Document from, Document to, int line) {
+    try {
+      return Diff.translateLine(from.getCharsSequence(), to.getCharsSequence(), line, false);
+    } catch (FilesTooBigForDiffException e) {
+      return -1;
+    }
   }
 
   // Comments
 
-  private void startComment(EditorEx editor, int line) {
+  private void startComment(EditorEx editor, int firstLine, int lastLine) {
+    CodeLine at = codeLine(viewer, editor, firstLine, 0);
+    CodeLine end = firstLine == lastLine ? at : codeLine(viewer, editor, lastLine, 0);
+    if (current != null) {
+      at = inWhole(at);
+      end = inWhole(end);
+      if (at == null || end == null) {
+        service.warn("The current code no longer has this line, so there is nothing to comment on. Choose All to see the code as it is now.");
+        return;
+      }
+    }
     Comments.Event draft = new Comments.Event();
     draft.type = "comment";
     draft.id = "c" + Long.toString(System.currentTimeMillis(), 36);
     draft.file = target.file();
-    draft.text = "";
-    CodeLine at = codeLine(viewer, editor, line, 0);
     draft.side = at.isOld() ? "old" : "new";
     draft.line = at.line();
     draft.code = at.code();
+    if (firstLine != lastLine) {
+      draft.endSide = end.isOld() ? "old" : "new";
+      draft.endLine = end.line();
+      draft.endCode = end.code();
+      draft.selection = selectedText(editor, firstLine, lastLine);
+    }
     service.addDraft(draft);
+  }
+
+  /** The lines as the editor shows them. Removed ones are marked where the unified view mixes them with others. */
+  private String selectedText(EditorEx editor, int firstLine, int lastLine) {
+    List<CodeLine> lines = new ArrayList<>();
+    for (int line = firstLine; line <= lastLine; line++) lines.add(codeLine(viewer, editor, line, 0));
+    boolean isMixed = lines.stream().map(CodeLine::isOld).distinct().count() > 1;
+    StringBuilder text = new StringBuilder();
+    for (int i = 0; i < lines.size(); i++) {
+      if (i > 0) text.append('\n');
+      if (isMixed) text.append(lines.get(i).isOld() ? "- " : "  ");
+      text.append(Review.lineText(editor.getDocument(), firstLine + i));
+    }
+    return text.toString();
+  }
+
+  /** The same line of the whole diff, or null when it is gone. */
+  private CodeLine inWhole(CodeLine at) {
+    Side side = Side.fromRight(!at.isOld());
+    Document whole = current.side(side);
+    int line = whole == null ? -1 : sameLine(document(side), whole, at.line() - 1);
+    return line < 0 ? null : new CodeLine(line + 1, Review.lineText(whole, line).strip(), at.isOld(), at.y());
   }
 
   private static CodeLine codeLine(FrameDiffTool.DiffViewer viewer, EditorEx editor, int line, int y) {
@@ -221,9 +322,10 @@ final class ReviewViewer implements Folds.Rules {
     if (viewer instanceof TwosideTextDiffViewer two) side = Side.fromRight(editor == two.getEditor2());
     else if (viewer instanceof OnesideTextDiffViewer one) side = one.getSide();
     else if (viewer instanceof UnifiedDiffViewer unified) {
-      int[] lines = unified.transferLineFromOnesideStrict(line).first;
-      side = Side.fromRight(lines[1] >= 0);
-      fileLine = side.select(lines);
+      // Strict, so that a removed line has no number on the right and counts as old.
+      int right = unified.transferLineFromOnesideStrict(Side.RIGHT, line);
+      side = Side.fromRight(right >= 0);
+      fileLine = right >= 0 ? right : unified.transferLineFromOnesideStrict(Side.LEFT, line);
     }
     return new CodeLine(fileLine + 1, Review.lineText(editor.getDocument(), line).strip(), side.isLeft(), y);
   }
@@ -248,10 +350,15 @@ final class ReviewViewer implements Folds.Rules {
     return first;
   }
 
-  private Position locate(ReviewService.Location at) { return locate(viewer, at.isOld() ? Side.LEFT : Side.RIGHT, at.line(), at.code()); }
+  private Position locate(ReviewService.Location at) { return locate(at.isOld() ? Side.LEFT : Side.RIGHT, at.line(), at.code()); }
 
   private Position locate(Comments.Event event) {
-    return locate(viewer, "old".equals(event.side) ? Side.LEFT : Side.RIGHT, event.line, event.code);
+    return locate("old".equals(event.side) ? Side.LEFT : Side.RIGHT, event.line, event.code);
+  }
+
+  private Position locate(Side side, int line, String code) {
+    int shown = shownLine(side, line, code);
+    return shown < 0 ? null : locate(viewer, side, shown + 1, null);
   }
 
   private void refreshComments() {
@@ -259,15 +366,25 @@ final class ReviewViewer implements Folds.Rules {
     Map<String, java.util.function.IntConsumer> wanted = new LinkedHashMap<>();
     Map<String, Position> places = new HashMap<>();
     Map<String, String> states = new HashMap<>();
+    Map<Position, List<Comments.Thread>> lines = new LinkedHashMap<>();
+    ranges.forEach(RangeHighlighter::dispose);
+    ranges.clear();
     for (Comments.Thread thread : service.threads(target.file())) {
+      Position first = locate(thread.location());
+      Position place = lastLine(thread.start, first);
+      if (place != null) lines.computeIfAbsent(place, line -> new ArrayList<>()).add(thread);
+      if (service.isHidden(thread)) continue;
+      tint(first, place);
       Comments.Event reply = service.replyTo(thread);
-      states.put(thread.id(), thread.state() + service.isUnheard(thread) + (reply != null));
-      places.put(thread.id(), locate(thread.location()));
+      states.put(thread.id(), service.foldRound() + thread.state() + service.statusOf(thread) + (reply == null ? "" : reply.draftState()));
+      places.put(thread.id(), place);
       wanted.put(thread.id(), priority -> draw(thread.id(), places.get(thread.id()), priority, editor -> new ThreadBox(service, editor, thread, reply)));
     }
     for (Comments.Event draft : service.drafts(target.file())) {
-      states.put(draft.id, "draft");
-      places.put(draft.id, locate(draft));
+      states.put(draft.id, draft.draftState());
+      Position first = locate(draft);
+      places.put(draft.id, lastLine(draft, first));
+      tint(first, places.get(draft.id));
       wanted.put(draft.id, priority -> draw(draft.id, places.get(draft.id), priority, editor -> service.draftBox(editor, draft, "Comment for your AI")));
     }
     for (String key : List.copyOf(comments.keySet())) {
@@ -284,6 +401,13 @@ final class ReviewViewer implements Folds.Rules {
       wanted.get(key).accept(priority);
       drawn.put(key, states.get(key));
     }
+    toggles.forEach(RangeHighlighter::dispose);
+    toggles.clear();
+    lines.forEach((line, threads) -> {
+      RangeHighlighter toggle = line.editor().getMarkupModel().addLineHighlighter(line.line(), HighlighterLayer.LAST, null);
+      toggle.setGutterIconRenderer(new ThreadToggle(service, threads));
+      toggles.add(toggle);
+    });
   }
 
   private void draw(String key, Position position, int priority, java.util.function.Function<EditorEx, InlineBox> create) {

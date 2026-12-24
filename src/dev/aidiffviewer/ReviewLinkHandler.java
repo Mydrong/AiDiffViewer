@@ -30,7 +30,7 @@ public final class ReviewLinkHandler extends HttpRequestHandler {
     Map<String, String> query = new HashMap<>();
     url.parameters().forEach((name, values) -> query.put(name, values.getFirst()));
     HttpResponseStatus status = HttpResponseStatus.OK;
-    String message = "Opened in Rider. You can close this tab.";
+    String message = "Opened in " + App.name() + ". You can close this tab.";
     try {
       ReviewLinks.open(url.path().substring(PREFIX.length()), query);
     } catch (Exception e) {

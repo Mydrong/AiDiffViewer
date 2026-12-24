@@ -4,22 +4,24 @@ import com.intellij.ide.impl.ProjectUtil;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectManager;
-import com.intellij.openapi.util.io.FileUtil;
 
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Map;
 
-/** Opens what a link names: <id>, <id>?step=N, or <id>?file=PATH&line=N[&side=old]. */
+/** Opens what a link names: <id>, <id>?step=N, <id>?iteration=N, or <id>?file=PATH&line=N[&side=old]. */
 final class ReviewLinks {
   static void open(String id, Map<String, String> query) throws IOException {
     Review review = Review.load(id);
-    Project project = projectFor(review.project);
-    if (project == null) throw new IOException("Open " + review.project + " in Rider first");
+    Project project = projectFor(review);
+    if (project == null) throw new IOException("Open " + review.project + " in " + App.name() + " first");
 
     ReviewService.Location location = locationOf(review, query);
+    int iteration = query.get("iteration") == null || location != null ? 0 : number(query, "iteration");
     ApplicationManager.getApplication().invokeLater(() -> {
       ProjectUtil.focusProjectWindow(project, true);
-      ReviewService.get(project).open(review, location);
+      ReviewService.get(project).open(review, location, iteration);
     });
   }
 
@@ -41,9 +43,8 @@ final class ReviewLinks {
     }
   }
 
-  private static Project projectFor(String folder) {
-    for (Project project : ProjectManager.getInstance().getOpenProjects())
-      if (project.getBasePath() != null && FileUtil.pathsEqual(project.getBasePath(), folder)) return project;
-    return null;
+  private static Project projectFor(Review review) {
+    return Arrays.stream(ProjectManager.getInstance().getOpenProjects()).filter(project -> review.distanceFrom(project.getBasePath()) >= 0)
+        .min(Comparator.comparingInt(project -> review.distanceFrom(project.getBasePath()))).orElse(null);
   }
 }

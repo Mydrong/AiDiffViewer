@@ -53,22 +53,25 @@ final class HiddenLines {
     return hidden;
   }
 
-  /** What is left of a hidden range after showing count lines next to the code around it; null when nothing is. */
-  int[] showMore(int[] hidden, int count) {
-    return shrink(hidden, hidden[2 * main] + count, hidden[2 * main + 1] - count);
-  }
-
-  /** What is left of a hidden range after showing the rest of the scopes it cuts through; null when nothing is. */
-  int[] showScope(int[] hidden, List<String> lines) {
+  /** What is left of a hidden range after showing count lines at its top, or else its bottom; null when nothing is. */
+  int[] showMore(int[] hidden, int count, boolean isAtTop) {
     int start = hidden[2 * main], end = hidden[2 * main + 1];
-    int newStart = start > 0 ? CodeLines.scopeEnd(lines, start - 1) : start;
-    int newEnd = end < lineCounts[main] ? CodeLines.scopeStart(lines, end) : end;
-    // Between two functions there is no scope to finish, so this shows the next one.
-    if (newStart <= start && newEnd >= end) newStart = CodeLines.nextBlockEnd(lines, start);
-    return shrink(hidden, Math.max(start, newStart), Math.min(end, newEnd));
+    return isAtTop ? shrink(hidden, start + count, end) : shrink(hidden, start, end - count);
   }
 
-  /** The visible ranges between hidden ones, which is how Rider's folding takes them. */
+  /** What is left of a hidden range after finishing the scope of the code above it, or else of the code below. */
+  int[] showScope(int[] hidden, List<String> lines, boolean isAtTop) {
+    int start = hidden[2 * main], end = hidden[2 * main + 1];
+    // Between two functions there is no scope to finish, so this shows the next one over.
+    if (isAtTop) {
+      int newStart = start > 0 ? CodeLines.scopeEnd(lines, start - 1) : start;
+      return shrink(hidden, newStart > start ? newStart : CodeLines.nextBlockEnd(lines, start), end);
+    }
+    int newEnd = end < lineCounts[main] ? CodeLines.scopeStart(lines, end) : end;
+    return shrink(hidden, start, newEnd < end ? newEnd : CodeLines.previousBlockStart(lines, end));
+  }
+
+  /** The visible ranges between hidden ones, which is how the app's folding takes them. */
   List<int[]> visibleBetween(List<int[]> hidden) {
     List<int[]> visible = new ArrayList<>();
     int[] position = new int[main + 1];

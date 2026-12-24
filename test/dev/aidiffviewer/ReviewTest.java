@@ -39,6 +39,13 @@ public final class ReviewTest {
     check("saved reviews, this project only, newest first",
         Review.saved(folder, "C:/x").stream().map(saved -> saved.id).toList().toString().equals("[new, old]"));
     check("fingerprint sees new files", !empty.equals(Review.fingerprint(folder)));
+    Review repo = Review.parse("r", "{\"project\":\"C:/work/repo/\",\"steps\":[]}");
+    check("review of the repository around, in or above the open project", repo.distanceFrom("C:/work/repo") == 0 && repo.distanceFrom("C:/work/repo/web/app") == 2 && repo.distanceFrom("C:/work") == 1);
+    check("review of another repository", repo.distanceFrom("C:/work/repo2") < 0 && repo.distanceFrom(null) < 0);
+    App.record(folder.resolve("apps"), "web-storm", "WebStorm", "C:/a", 1);
+    App.record(folder.resolve("apps"), "web-storm", "WebStorm", "C:/b", 2);
+    String app = Files.readString(folder.resolve("apps/web-storm.json"));
+    check("app is noted with its link and projects", app.contains("jetbrains://web-storm/ai-diff-viewer/") && app.contains("\"C:/a\": 1") && app.contains("\"C:/b\": 2"));
     check("no folder means no reviews", Review.saved(folder.resolve("none"), "C:/x").isEmpty());
 
     var document = new DocumentImpl("a\nfoo();\nb\nc\nfoo();\n");
@@ -50,6 +57,11 @@ public final class ReviewTest {
     check("markup escapes", Markup.toHtml("a `x<y>` **b**").contains("<code>x&lt;y&gt;</code> <b>b</b>"));
     check("markup unmatched tick", Markup.toHtml("a ` b").contains("a ` b"));
     check("markup keeps bold out of code", Markup.toHtml("`a**b**`").contains("<code>a**b**</code>"));
+    String fenced = Markup.toHtml("Try:\n```cpp\nif (a<b)\n\n  **x**;\n```\nDone");
+    check("markup fence", fenced.contains(">if (a&lt;b)<br><br>&nbsp;&nbsp;**x**;</div>") && fenced.endsWith("Done</p>"));
+    check("markup preview", Markup.preview("\n```cpp\n## **Yes**, see [`Run`](src/a.cpp:3)\nmore").equals("Yes, see Run"));
+    check("markup italics", Markup.toHtml("*so* in *.cpp and *.h, a * b").contains("<i>so</i> in *.cpp and *.h, a * b"));
+    check("markup lists", Markup.toHtml("## Why\n1. one\n2. two\n  * sub").contains("<b>Why</b></p><p style='margin:0 0 4px 0'>1. one<br>2. two<br>&nbsp;&nbsp;&bull; sub</p>"));
     LinesTest.run();
     System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
     System.exit(failures == 0 ? 0 : 1);

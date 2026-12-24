@@ -21,7 +21,7 @@ import java.util.List;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
-/** Replaces Rider's collapsed lines in one file's diff with ones that open bit by bit and can hold unimportant changes. */
+/** Replaces the app's collapsed lines in one file's diff with ones that open bit by bit and can hold unimportant changes. */
 final class Folds {
   /** A change as both sides' text, with 0-based old and new line ranges. */
   record Hunk(int oldStart, int oldEnd, int newStart, int newEnd, List<String> oldLines, List<String> newLines, String lineAbove, String lineBelow) {
@@ -41,6 +41,9 @@ final class Folds {
     boolean isApproved(Hunk hunk);
 
     void setApproved(Hunk hunk, boolean isApproved);
+
+    /** An LGTM is for the whole change, not for what one round did to it. */
+    boolean canApprove();
 
     /** Lines to keep visible because something is written under them, as {editor, line}. */
     List<int[]> keptLines();
@@ -81,7 +84,7 @@ final class Folds {
       @Override
       public void onFoldRegionStateChange(FoldRegion region) {
         if (isInstalling) return;
-        // Rider also opens a fold just for putting the caret in it, which nobody asked for.
+        // The app also opens a fold just for putting the caret in it, which nobody asked for.
         boolean isAsked = isOpening || EventQueue.getCurrentEvent() instanceof InputEvent;
         SwingUtilities.invokeLater(isAsked ? Folds.this::readCollapsed : Folds.this::collapseAgain);
       }
@@ -122,6 +125,8 @@ final class Folds {
   private boolean isVisible(int side, int line) {
     return line >= 0 && hidden.stream().noneMatch(range -> range[2 * side] <= line && line < range[2 * side + 1]);
   }
+
+  boolean canApprove() { return rules.canApprove(); }
 
   List<LinkButton> moves(Block block) { return rules.moves(block.hunk); }
 
@@ -185,9 +190,11 @@ final class Folds {
     install(initial);
   }
 
-  void showMore(int[] range, int count) { replace(range, lines.showMore(range, count)); }
+  void showMore(int[] range, int count, boolean isAtTop) { replace(range, lines.showMore(range, count, isAtTop)); }
 
-  void showScope(int[] range) { replace(range, lines.showScope(range, List.of(editor().getDocument().getText().split("\n", -1)))); }
+  void showScope(int[] range, boolean isAtTop) {
+    replace(range, lines.showScope(range, List.of(editor().getDocument().getText().split("\n", -1)), isAtTop));
+  }
 
   void showRange(int[] range) { replace(range, null); }
 
@@ -248,14 +255,14 @@ final class Folds {
     isInstalling = true;
     try {
       moveCaretsOut();
-      // Rider's own ranges come from the changes alone, so this hands it the lines to keep visible instead.
+      // The app's own ranges come from the changes alone, so this hands it the lines to keep visible instead.
       Method compute = FoldingModelSupport.class.getDeclaredMethod("computeFoldedRanges", Iterator.class, FoldingModelSupport.Settings.class);
       compute.setAccessible(true);
       var settings = new FoldingModelSupport.Settings(0, false);
       var data = (FoldingModelSupport.Data) compute.invoke(model, lines.visibleBetween(hidden).iterator(), settings);
       model.install(data, new UserDataHolderBase(), settings);
     } catch (ReflectiveOperationException e) {
-      throw new IllegalStateException("This version of Rider folds diffs differently", e);
+      throw new IllegalStateException("This version of " + App.name() + " folds diffs differently", e);
     } finally {
       isInstalling = false;
     }
@@ -275,7 +282,7 @@ final class Folds {
     }
   }
 
-  /** Rider puts the caret on the first change, and does not close a fold around it. */
+  /** The app puts the caret on the first change, and does not close a fold around it. */
   private void moveCaretsOut() {
     for (int i = 0; i < editors.size(); i++) {
       EditorEx editor = editors.get(i);

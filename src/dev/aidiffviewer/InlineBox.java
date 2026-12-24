@@ -47,12 +47,14 @@ class InlineBox extends JPanel {
     pane.putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true);
     pane.setFont(UIUtil.getLabelFont());
     pane.setForeground(UIUtil.getLabelForeground());
-    pane.setText("<html><body>" + body + "</body></html>");
+    setHtml(pane, body);
     pane.addHyperlinkListener(event -> {
       if (event.getEventType() == HyperlinkEvent.EventType.ACTIVATED) onLink.accept(event.getDescription());
     });
     return pane;
   }
+
+  static void setHtml(JEditorPane pane, String body) { pane.setText("<html><body>" + body + "</body></html>"); }
 
   @Override
   public Dimension getPreferredSize() {
