@@ -11,8 +11,11 @@ import com.intellij.diff.tools.combined.CombinedDiffViewer;
 import com.intellij.diff.tools.combined.CombinedDiffVirtualFile;
 import com.intellij.diff.tools.util.base.TextDiffSettingsHolder;
 import com.intellij.ide.util.PropertiesComponent;
+import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.project.Project;
 
+import javax.swing.JScrollPane;
+import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import java.awt.BorderLayout;
 import java.util.List;
@@ -79,6 +82,7 @@ final class ReviewDiffFile extends CombinedDiffVirtualFile {
         Headers.decorate(viewer());
         bar.addBell();
         scrollBars.update(viewer(), blocks.stream().map(CombinedBlockProducer::getId).toList());
+        scrollByLines(viewer());
       }
     });
     decorate.start();
@@ -88,6 +92,15 @@ final class ReviewDiffFile extends CombinedDiffVirtualFile {
   /** Back and Forward go to places in a review whatever the app is set to do for other diffs. */
   @Override
   public boolean isIncludedInDocumentHistory(Project project) { return true; }
+
+  /** As far per wheel notch as a normal editor tab. The app would go by the smaller UI font. */
+  private static void scrollByLines(CombinedDiffViewer viewer) {
+    for (Editor editor : viewer.getEditors$intellij_platform_diff_impl()) {
+      if (!(SwingUtilities.getAncestorOfClass(JScrollPane.class, editor.getComponent()) instanceof JScrollPane pane)) continue;
+      pane.getVerticalScrollBar().setUnitIncrement(editor.getLineHeight());
+      return;
+    }
+  }
 
   /** Null until the tab has drawn itself. */
   CombinedDiffViewer viewer() {
