@@ -3,6 +3,8 @@
 A plugin for JetBrains IDEs that shows a diff with an AI's notes under the changed lines, in the order the AI wants you to
 read them. You can reply to any note, comment on any line, and mark blocks LGTM. The AI answers in the same thread.
 
+![A diff of two files, with the AI's notes under the changed lines](docs/review.png)
+
 It comes with a skill, `skill/`, that teaches an AI tool to write the reviews and answer the comments. It works with
 Claude Code and Antigravity, and with any tool that reads skills from `~/.agents/skills`. The project can be in any
 language, as long as it is in Git.
@@ -30,12 +32,18 @@ Configure. Otherwise a computer without it can switch it off on the others.
 Ask your AI to walk you through a diff. The review shows up in the AI Diff Viewer panel of the IDE that has the project
 open. The IDE and the AI have to run on the same computer, so not in WSL, a container or over SSH.
 
+![The AI Diff Viewer panel, with the summary, iterations, comments and steps of a review](docs/panel.png)
+
 Each time the AI finishes a round of changes, the bar above the diff gets a numbered chip that shows only what that round
 changed. Point at it for a one-line summary; **All** is the whole diff with the code as it is now. The bell lists new rounds
 and answers. For this the AI's skill copies the changed files. It makes no commits.
 
+![The second round on its own: only the order id was added](docs/iteration.png)
+
 To comment on several lines, select them and click the plus next to one of them. Comments and answers take Markdown, and code
 in a fenced block is colored as in the editor.
+
+![A question on a changed line and the AI's answer under it](docs/thread.png)
 
 Send a comment right away, or save it as a draft. While there are drafts, the same bar has a button that sends them all together,
 so that the AI makes one round of changes out of them. Until then it does not see them.
