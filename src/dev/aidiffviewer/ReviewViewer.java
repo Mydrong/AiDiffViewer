@@ -15,6 +15,7 @@ import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.EditorKind;
 import com.intellij.openapi.editor.Inlay;
 import com.intellij.openapi.editor.ex.EditorEx;
+import com.intellij.openapi.editor.impl.ContextMenuPopupHandler;
 import com.intellij.openapi.editor.impl.EditorEmbeddedComponentManager;
 import com.intellij.openapi.editor.markup.HighlighterLayer;
 import com.intellij.openapi.editor.markup.HighlighterTargetArea;
@@ -77,6 +78,12 @@ final class ReviewViewer implements Folds.Rules {
         ? new CodeOverlay(oneside.getEditor(), () -> service.fileHeaderHeight(target.blockId()), viewer) : null;
     for (EditorEx editor : editors()) CommentButton.install(editor, viewer, (first, last) -> startComment(editor, first, last));
     viewer.addListener(new DiffViewerListener() {
+      /** The right-click menu of a normal editor tab. The diff has just installed its own shorter one, and the last one counts. */
+      @Override
+      protected void onInit() {
+        for (EditorEx editor : editors()) editor.installPopupHandler(new ContextMenuPopupHandler.Simple("EditorPopupMenu"));
+      }
+
       @Override
       protected void onAfterRediff() { refresh(); }
     });
