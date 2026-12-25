@@ -24,15 +24,23 @@ older version of the plugin, the script waits on Windows until you close it.
 
 To update, `git pull` and run `setup.mjs` again. Also run it after installing another JetBrains IDE.
 
-If you use JetBrains Backup and Sync, set the plugin up on every computer, or exclude it under Backup and Sync > Plugins >
-Configure. Otherwise a computer without it can switch it off on the others.
-
 ## Use it
 
 Ask your AI to walk you through a diff. The review shows up in the AI Diff Viewer panel of the IDE that has the project
 open. The IDE and the AI have to run on the same computer, so not in WSL, a container or over SSH.
 
 ![The AI Diff Viewer panel, with the summary, iterations, comments and steps of a review](docs/panel.png)
+
+The AI leaves out what is not worth your time. Files with only minor changes are listed in the panel instead of shown, and
+small changes inside a file, such as renames, reformatting and imports, are collapsed. You can still open all of them.
+
+A regular diff can't tell when a function moves from one file to another: it shows deleted code in one and new code in the
+other. The AI can tell, and marks the old place with a chip that says where the code went. Click it to go there.
+
+![A function shown as removed, with a chip that says it moved to refunds.ts, and its new place below](docs/moved.png)
+
+Click **LGTM** on a change you are happy with to hide it. It stays hidden in later iterations too, until its code changes, so
+each round shows only what you still have to look at.
 
 Each time the AI finishes a round of changes, the bar above the diff gets a numbered chip that shows only what that round
 changed. Point at it for a one-line summary; **All** is the whole diff with the code as it is now. The bell lists new rounds
