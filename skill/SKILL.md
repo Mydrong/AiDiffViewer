@@ -46,7 +46,7 @@ Any AI tool can use this. `<skill>` below is the folder this file is in; put its
       "summary": "Skip orders that were already paid when charging. Before, pressing the button twice charged the customer twice.",
       "notes": [
         { "file": "src/orders.py", "line": 64, "side": "old", "code": "MAX_RETRIES", "text": "**Replaced by** [`RetryPolicy`](src/retry.py:22), which has no fixed limit." },
-        { "file": "src/orders.py", "line": 67, "code": "if order.is_paid:", "text": "Why this line changed." }
+        { "file": "src/orders.py", "line": 67, "code": "if order.is_paid:", "text": "Runs when the customer presses Pay a second time. The order is already paid, so nothing is charged. Before, they paid twice." }
       ]
     }
   ]
@@ -104,12 +104,43 @@ Any AI tool can use this. `<skill>` below is the folder this file is in; put its
 
 ### Write the notes
 
-- Explain what the code does not say: why it changed, what now behaves differently, what to check. Skip lines that explain
-  themselves. Say so when something looks wrong.
+The user reads to judge the design, and cannot do that until they know when each piece of code runs. Saying why the code
+exists is not enough. Rules elsewhere about terse replies or short code comments do not apply to notes.
+
+- **New function:** on its first line, say what it is for, who calls it and at what moment, with links to the calls. The
+  checker does not list functions in new files, so go through those yourself.
+- **Condition, early return, limit or fallback:** name the situation that reaches it, what happens then, and what would go
+  wrong without it. Include the empty or zero case.
+- **Code that depends on order or on earlier state:** give numbered steps with named things and real numbers.
+- **Stored state, such as a cache, list, claim or tag:** say what adds it, what removes it, and what happens if the work is
+  interrupted.
+- **Special value, such as -1:** say what it means for each kind of thing that can have it.
+- **Design choice:** give the alternative and its cost, so the user can disagree. When a note has to defend the code ("needed
+  because", "only runs when"), first check whether the fix belongs in the function it calls or in an existing helper.
+- **Behavior change or something that looks wrong:** say so in bold, with what happened before.
+- Use one running example for the whole review: introduce it in `overview` and use the same names and numbers in the notes.
+- Explain a project term or technical word the first time it appears, in `overview` when many notes use it.
 - **When code was removed or replaced and its replacement is not right beside it, say what replaced it and where, with a
   link.** If nothing replaced it, say that and why it is no longer needed. Check the replacement in the code; do not guess.
 - New files get a green header. Deleted files get a red one and start collapsed, so their notes are not seen at first: put
   what the user must know in the step's `summary` or in a note elsewhere that links there.
+- Skip a changed line only when none of the above applies to it.
+
+A note that leaves the user asking "when does this happen?":
+
+> Claiming the same target again replaces the quantity. That lets a colonist plan the same blueprint again without counting
+> it twice.
+
+The same note, answering it:
+
+> Runs on nearly every delivery. For a blueprint that needs 10 wood:
+>
+> 1. The colonist claims 10 and fetches it.
+> 2. It picks work again, now to deliver, and claims 10 again.
+> 3. This line replaces the first claim. Adding a second would count 20 wood as coming.
+
+Before saving, read each note as the user and ask: when does this happen, who calls it, what if it is empty, and why is it
+done here? If neither the note nor the code beside it answers one that applies, add the answer.
 
 ## Comments from the user
 
@@ -137,11 +168,13 @@ When it prints comments:
 
        node <skill>/comments.mjs reply <id> <comment-id> --from <your name> --file <path>
 
-3. If code changed, update the review's notes, then run the checker with `--save` (see Iterations). A conversation stays
+3. If the user asked how or when something works, put the answer in the note too, even when no code changed, and check whether
+   other notes leave the same question open. A kind of note the user asks for once belongs on the whole review.
+4. If code changed, update the review's notes, then run the checker with `--save` (see Iterations). A conversation stays
    under its note as long as the note's `code` does. If that changes, put the `"id"` that `wait` and the checker print on the
    note. An open review and its panel pick up the new notes, titles, files and code by themselves and keep the user's place,
    so do not ask them to reload or open the link again.
-4. Start `wait` again.
+5. Start `wait` again.
 
 When no chat is listening, the plugin sends the comments itself to the chat that last ran `wait` or made the review, if that was
 a closed Claude Code chat. Such a message says which comments it is about and how to answer them.
